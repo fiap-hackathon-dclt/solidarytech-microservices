@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/python-ci.yml@feat/python-ci-no-cache-stages
+    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/python-ci.yml@v2.1.0
     with:
       working-directory: ngo-service
       ecr-repository: solidarytech/ngo-service
