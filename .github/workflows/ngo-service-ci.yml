@@ -22,10 +22,11 @@ concurrency:
 
 jobs:
   ci:
-    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/python-ci.yml@v1.1.0
+    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/python-ci.yml@feat/python-ci-no-cache-stages
     with:
       working-directory: ngo-service
       ecr-repository: solidarytech/ngo-service
       publish: true
+      no-cache-stages: runtime
     secrets:
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
