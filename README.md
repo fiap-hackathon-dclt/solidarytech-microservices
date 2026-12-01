@@ -44,7 +44,9 @@ merge na main deste repositório
   → Argo CD sincroniza o cluster
 ```
 
-Cada serviço vai ter esteira própria, disparada só quando o diretório dele muda. Os workflows vêm do [`reusable-workflows`](https://github.com/fiap-hackathon-dclt/reusable-workflows).
+Cada serviço tem esteira própria, disparada só quando o diretório dele muda. Os workflows vêm do [`reusable-workflows`](https://github.com/fiap-hackathon-dclt/reusable-workflows).
+
+A imagem só é publicada no push para a `main`. Em pull request, ela é construída e escaneada, mas não sai do runner. Para publicar, a esteira assume por OIDC a role `solidarytech-ci-microservices`, cujo ARN está na variable `AWS_ROLE_ARN` deste repositório. A role, a variable e os repositórios ECR são criados pela stage `foundation` do [`solidarytech-iac`](https://github.com/fiap-hackathon-dclt/solidarytech-iac/tree/main/foundation); nada disso é configurado à mão.
 
 ---
 
