@@ -26,6 +26,6 @@ jobs:
     with:
       working-directory: ngo-service
       ecr-repository: solidarytech/ngo-service
-      publish: false
+      publish: true
     secrets:
-      AWS_ROLE_ARN: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
