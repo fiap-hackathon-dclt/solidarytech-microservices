@@ -1,16 +1,16 @@
-name: ngo-service CI
+name: ngo-service
 
 on:
   pull_request:
     branches: [main]
     paths:
       - "ngo-service/**"
-      - ".github/workflows/ngo-service-ci.yml"
+      - ".github/workflows/ngo-service.yml"
   push:
     branches: [main]
     paths:
       - "ngo-service/**"
-      - ".github/workflows/ngo-service-ci.yml"
+      - ".github/workflows/ngo-service.yml"
 
 permissions:
   id-token: write

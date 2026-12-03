@@ -1,16 +1,16 @@
-name: volunteer-service CI
+name: volunteer-service
 
 on:
   pull_request:
     branches: [main]
     paths:
       - "volunteer-service/**"
-      - ".github/workflows/volunteer-service-ci.yml"
+      - ".github/workflows/volunteer-service.yml"
   push:
     branches: [main]
     paths:
       - "volunteer-service/**"
-      - ".github/workflows/volunteer-service-ci.yml"
+      - ".github/workflows/volunteer-service.yml"
 
 permissions:
   id-token: write

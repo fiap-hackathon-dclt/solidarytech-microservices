@@ -1,16 +1,16 @@
-name: analytics-service CI
+name: donation-service
 
 on:
   pull_request:
     branches: [main]
     paths:
-      - "analytics-service/**"
-      - ".github/workflows/analytics-service-ci.yml"
+      - "donation-service/**"
+      - ".github/workflows/donation-service.yml"
   push:
     branches: [main]
     paths:
-      - "analytics-service/**"
-      - ".github/workflows/analytics-service-ci.yml"
+      - "donation-service/**"
+      - ".github/workflows/donation-service.yml"
 
 permissions:
   id-token: write
@@ -24,8 +24,8 @@ jobs:
   ci:
     uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/go-ci.yml@v1.0.0
     with:
-      working-directory: analytics-service
-      ecr-repository: solidarytech/analytics-service
+      working-directory: donation-service
+      ecr-repository: solidarytech/donation-service
       publish: true
     secrets:
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
