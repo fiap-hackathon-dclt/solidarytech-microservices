@@ -2,7 +2,7 @@
 
 Os microsserviços da **SolidaryTech**, a plataforma que conecta ONGs, doadores e voluntários, no Hackathon da Fase 5 da POSTECH FIAP (DevOps/SRE).
 
-O código de partida é o fornecido pelo curso em [`dougls/hackathon-DCLT`](https://github.com/dougls/hackathon-DCLT), com três serviços. A partir dele, cada serviço ganhou Dockerfile e roda localmente em docker-compose, e um quarto serviço, o `analytics-service`, foi criado nesta fase. Instrumentação e esteira própria vêm a seguir. A visão geral do projeto, a equipe e o mapa dos repositórios estão no [perfil da organização](https://github.com/fiap-hackathon-dclt).
+O código de partida é o fornecido pelo curso em [`dougls/hackathon-DCLT`](https://github.com/dougls/hackathon-DCLT), com três serviços. A partir dele, cada serviço ganhou Dockerfile e roda localmente em docker-compose, e um quarto serviço, o `analytics-service`, foi criado nesta fase. Cada serviço tem esteira própria, do teste ao deploy; a instrumentação vem a seguir. A visão geral do projeto, a equipe e o mapa dos repositórios estão no [perfil da organização](https://github.com/fiap-hackathon-dclt).
 
 ## Os serviços
 
@@ -47,6 +47,8 @@ merge na main deste repositório
 Cada serviço tem esteira própria, disparada só quando o diretório dele muda. Os workflows vêm do [`reusable-workflows`](https://github.com/fiap-hackathon-dclt/reusable-workflows).
 
 A imagem só é publicada no push para a `main`. Em pull request, ela é construída e escaneada, mas não sai do runner. Para publicar, a esteira assume por OIDC a role `solidarytech-ci-microservices`, cujo ARN está na variable `AWS_ROLE_ARN` deste repositório. A role, a variable e os repositórios ECR são criados pela stage `foundation` do [`solidarytech-iac`](https://github.com/fiap-hackathon-dclt/solidarytech-iac/tree/main/foundation); nada disso é configurado à mão.
+
+Com a imagem publicada, o job `cd` do mesmo workflow grava a tag nova em `apps/<serviço>/values-prod.yaml` do [`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops), e o Argo CD sincroniza. O job usa a mesma role, que lê no SSM a deploy key do repositório GitOps, e a variable `ECR_REGISTRY`, também gravada pela `foundation` ([ADR 0035](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0035-cd-automatico-com-deploy-key-no-ssm.md)). Se outro serviço gravar no mesmo minuto, o push tenta de novo, até 3 vezes. Em pull request, o job `cd` aparece como pulado.
 
 ---
 

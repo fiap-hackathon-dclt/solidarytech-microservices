@@ -1,0 +1,44 @@
+name: analytics-service
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "analytics-service/**"
+      - ".github/workflows/analytics-service.yml"
+  push:
+    branches: [main]
+    paths:
+      - "analytics-service/**"
+      - ".github/workflows/analytics-service.yml"
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/go-ci.yml@v1.0.0
+    with:
+      working-directory: analytics-service
+      ecr-repository: solidarytech/analytics-service
+      publish: true
+    secrets:
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+
+  # Só com a imagem publicada, e só no push na main. Sem environment: a trust da
+  # role de CI aceita só a sub da main.
+  cd:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/cd.yml@v3.0.0
+    with:
+      service-name: analytics-service
+      image-repository: ${{ vars.ECR_REGISTRY }}/solidarytech/analytics-service
+      image-tag: ${{ github.sha }}
+    secrets:
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
