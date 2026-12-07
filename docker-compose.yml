@@ -5,7 +5,25 @@ x-aws-local: &aws-local
   AWS_ACCESS_KEY_ID: local
   AWS_SECRET_ACCESS_KEY: local
 
+# As mesmas variáveis do chart base no cluster, com o ambiente "local".
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+  OTEL_RESOURCE_ATTRIBUTES: service.namespace=solidarytech,deployment.environment.name=local
+
+x-otel-python: &otel-python
+  <<: *otel
+  OTEL_LOGS_EXPORTER: otlp
+  OTEL_PYTHON_LOG_CORRELATION: "true"
+  OTEL_PYTHON_FLASK_EXCLUDED_URLS: health
+
 services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./local/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+
   postgres:
     image: postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     environment:
@@ -62,10 +80,14 @@ services:
     ports:
       - "8081:8081"
     environment:
+      <<: *otel-python
+      OTEL_SERVICE_NAME: ngo-service
       DATABASE_URL: postgres://solidary:solidary@postgres:5432/ngo_db
     depends_on:
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
 
   donation-service:
     build: ./donation-service
@@ -87,12 +109,15 @@ services:
     ports:
       - "8083:8083"
     environment:
-      <<: *aws-local
+      <<: [*aws-local, *otel-python]
+      OTEL_SERVICE_NAME: volunteer-service
       AWS_DYNAMODB_TABLE: SolidaryTechVolunteers
       AWS_ENDPOINT_URL_DYNAMODB: http://dynamodb:8000
     depends_on:
       dynamodb-init:
         condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
 
   analytics-service:
     build: ./analytics-service

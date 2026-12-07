@@ -74,6 +74,7 @@ O compose sobe, junto dos serviços:
 | PostgreSQL | Os bancos `ngo_db` e `donation_db`, criados pelos `db/init.sql` dos serviços |
 | DynamoDB Local | Emulador do DynamoDB, em memória, com as tabelas `SolidaryTechVolunteers` e `SolidaryTechAnalytics` (esta com TTL em `expira_em`) |
 | ElasticMQ | Emulador do SQS, com a fila `solidary-donations` |
+| OTel Collector | Recebe traces, métricas e logs dos serviços e imprime no próprio log: `docker compose logs -f otel-collector`. Mesma versão do cluster ([ADR 0046](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0046-instrumentacao-dos-servicos.md)) |
 
 Os serviços falam com os emuladores pelas variáveis `AWS_ENDPOINT_URL_SQS` e `AWS_ENDPOINT_URL_DYNAMODB`, que os SDKs da AWS leem sozinhos. Em produção elas não existem, e o mesmo código fala com a AWS. O motivo da escolha está na [ADR 0008](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0008-ambiente-local-com-emuladores.md).
 
