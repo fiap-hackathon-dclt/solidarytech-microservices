@@ -16,6 +16,7 @@ x-otel-python: &otel-python
   OTEL_LOGS_EXPORTER: otlp
   OTEL_PYTHON_LOG_CORRELATION: "true"
   OTEL_PYTHON_FLASK_EXCLUDED_URLS: health
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
 
 services:
   otel-collector:
@@ -94,7 +95,8 @@ services:
     ports:
       - "8082:8082"
     environment:
-      <<: *aws-local
+      <<: [*aws-local, *otel]
+      OTEL_SERVICE_NAME: donation-service
       DATABASE_URL: postgres://solidary:solidary@postgres:5432/donation_db
       AWS_SQS_URL: http://elasticmq:9324/000000000000/solidary-donations
       AWS_ENDPOINT_URL_SQS: http://elasticmq:9324
@@ -102,6 +104,8 @@ services:
       postgres:
         condition: service_healthy
       elasticmq:
+        condition: service_started
+      otel-collector:
         condition: service_started
 
   volunteer-service:
