@@ -60,7 +60,7 @@ func TestProcess(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := &fakeRecorder{err: tt.recordErr}
-			c := NewConsumer(nil, "fila", tt.ngo, rec)
+			c := NewConsumer(nil, "fila", tt.ngo, rec, nil)
 
 			if got := c.process(context.Background(), message(tt.body)); got != tt.wantDelete {
 				t.Errorf("apagar = %v, esperado %v", got, tt.wantDelete)
@@ -77,7 +77,7 @@ func TestProcess(t *testing.T) {
 
 func TestProcessKeepsExactAmount(t *testing.T) {
 	rec := &fakeRecorder{}
-	c := NewConsumer(nil, "fila", fakeNGO{cause: "Educação"}, rec)
+	c := NewConsumer(nil, "fila", fakeNGO{cause: "Educação"}, rec, nil)
 	c.process(context.Background(), message(validEvent))
 
 	if rec.amount != "10.56" {
@@ -102,7 +102,7 @@ func TestDayInSaoPaulo(t *testing.T) {
 }
 
 func TestStalled(t *testing.T) {
-	c := NewConsumer(nil, "fila", nil, nil)
+	c := NewConsumer(nil, "fila", nil, nil, nil)
 	if c.Stalled(heartbeatLimit) {
 		t.Error("consumidor recém-criado não deveria estar parado")
 	}

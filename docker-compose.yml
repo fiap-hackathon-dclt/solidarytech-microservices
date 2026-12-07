@@ -128,16 +128,20 @@ services:
     ports:
       - "8084:8084"
     environment:
-      <<: *aws-local
+      <<: [*aws-local, *otel]
+      OTEL_SERVICE_NAME: analytics-service
       AWS_SQS_URL: http://elasticmq:9324/000000000000/solidary-donations
       AWS_ENDPOINT_URL_SQS: http://elasticmq:9324
       AWS_DYNAMODB_TABLE: SolidaryTechAnalytics
       AWS_ENDPOINT_URL_DYNAMODB: http://dynamodb:8000
       NGO_SERVICE_URL: http://ngo-service:8081
+      CAUSAS_CONHECIDAS: "Proteção Animal,Educação,Fome,desconhecida"
     depends_on:
       elasticmq:
         condition: service_started
       dynamodb-init:
         condition: service_completed_successfully
       ngo-service:
+        condition: service_started
+      otel-collector:
         condition: service_started
