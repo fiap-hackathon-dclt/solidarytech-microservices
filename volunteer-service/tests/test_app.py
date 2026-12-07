@@ -52,11 +52,12 @@ def test_register_volunteer_dynamodb_error(client, table, caplog):
     assert logged_traceback(caplog)
 
 
-@pytest.mark.xfail(strict=True, reason="ngo_id em texto deveria dar 400; hoje o int() falha fora do try e responde 500")
-def test_register_volunteer_rejects_text_ngo_id(client, table):
-    resp = client.post("/volunteers", json={**VOLUNTEER, "ngo_id": "abc"})
+@pytest.mark.parametrize("ngo_id", ["abc", None])
+def test_register_volunteer_rejects_invalid_ngo_id(client, table, ngo_id):
+    resp = client.post("/volunteers", json={**VOLUNTEER, "ngo_id": ngo_id})
 
     assert resp.status_code == 400
+    table.put_item.assert_not_called()
 
 
 def test_list_volunteers_by_ngo(client, table):
