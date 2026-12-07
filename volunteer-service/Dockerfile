@@ -17,4 +17,4 @@ COPY --from=build /install /usr/local
 COPY app.py .
 USER 10001:10001
 EXPOSE 8083
-CMD ["gunicorn", "--bind", "0.0.0.0:8083", "--no-control-socket", "app:app"]
+CMD ["opentelemetry-instrument", "gunicorn", "--bind", "0.0.0.0:8083", "--no-control-socket", "app:app"]

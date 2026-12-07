@@ -1,0 +1,26 @@
+# Collector local: recebe OTLP e imprime no próprio log (docker compose logs otel-collector).
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  debug/detalhado:
+    verbosity: detailed
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug/detalhado]
+    logs:
+      receivers: [otlp]
+      exporters: [debug/detalhado]
+    metrics:
+      receivers: [otlp]
+      exporters: [debug]
