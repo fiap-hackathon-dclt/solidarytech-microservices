@@ -41,7 +41,7 @@ func routes(health HealthChecker, totals Totals) http.Handler {
 		}
 		causes, err := totals.CauseTotals(r.Context(), day)
 		if err != nil {
-			internalError(w, "erro ao ler os totais por causa", err)
+			internalError(r.Context(), w, "erro ao ler os totais por causa", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"dia": day, "causas": causes})
@@ -55,7 +55,7 @@ func routes(health HealthChecker, totals Totals) http.Handler {
 		}
 		days, err := totals.NGOTotals(r.Context(), ngoID)
 		if err != nil {
-			internalError(w, "erro ao ler os totais da ONG", err)
+			internalError(r.Context(), w, "erro ao ler os totais da ONG", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ngo_id": ngoID, "dias": days})
@@ -72,7 +72,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-func internalError(w http.ResponseWriter, msg string, err error) {
-	slog.Error(msg, "erro", err)
+func internalError(ctx context.Context, w http.ResponseWriter, msg string, err error) {
+	slog.ErrorContext(ctx, msg, "erro", err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Erro interno"})
 }

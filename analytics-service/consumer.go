@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 	_ "time/tzdata"
@@ -12,6 +13,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -45,13 +52,22 @@ type Recorder interface {
 type Consumer struct {
 	queue     QueueAPI
 	queueURL  string
+	queueName string
 	ngos      NGOClient
 	recorder  Recorder
+	metrics   *Metrics
 	heartbeat atomic.Int64
 }
 
-func NewConsumer(queue QueueAPI, queueURL string, ngos NGOClient, recorder Recorder) *Consumer {
-	c := &Consumer{queue: queue, queueURL: queueURL, ngos: ngos, recorder: recorder}
+func NewConsumer(queue QueueAPI, queueURL string, ngos NGOClient, recorder Recorder, metrics *Metrics) *Consumer {
+	c := &Consumer{
+		queue:     queue,
+		queueURL:  queueURL,
+		queueName: queueURL[strings.LastIndex(queueURL, "/")+1:],
+		ngos:      ngos,
+		recorder:  recorder,
+		metrics:   metrics,
+	}
 	c.beat()
 	return c
 }
@@ -64,6 +80,7 @@ func (c *Consumer) Stalled(limit time.Duration) bool {
 	return time.Since(time.Unix(c.heartbeat.Load(), 0)) > limit
 }
 
+// Run lê a fila sem span: cada espera de 20 s viraria um trace vazio (ADR 0049).
 func (c *Consumer) Run(ctx context.Context) {
 	slog.Info("consumindo a fila", "fila", c.queueURL)
 	for ctx.Err() == nil {
@@ -96,32 +113,66 @@ func (c *Consumer) handle(ctx context.Context, m types.Message) {
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), processTimeout)
 	defer cancel()
 
+	work, span := c.startProcessSpan(work, m)
+	defer span.End()
+
 	if !c.process(work, m) {
+		span.SetStatus(codes.Error, "mensagem não processada; volta para a fila")
 		return
 	}
 	if _, err := c.queue.DeleteMessage(work, &sqs.DeleteMessageInput{
 		QueueUrl:      aws.String(c.queueURL),
 		ReceiptHandle: m.ReceiptHandle,
-	}); err != nil {
-		slog.Error("erro ao apagar a mensagem", "mensagem", aws.ToString(m.MessageId), "erro", err)
+	}, withSpan); err != nil {
+		slog.ErrorContext(work, "erro ao apagar a mensagem", "mensagem", aws.ToString(m.MessageId), "erro", err)
 	}
+}
+
+// startProcessSpan abre o span da mensagem como filho da doação, com link para ela (ADR 0015).
+func (c *Consumer) startProcessSpan(ctx context.Context, m types.Message) (context.Context, trace.Span) {
+	carrier := propagation.MapCarrier{}
+	for key, attr := range m.MessageAttributes {
+		carrier[key] = aws.ToString(attr.StringValue)
+	}
+	parent := otel.GetTextMapPropagator().Extract(ctx, carrier)
+
+	opts := []trace.SpanStartOption{
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			semconv.MessagingSystemNameAWSSQS,
+			semconv.MessagingOperationTypeProcess,
+			semconv.MessagingOperationName("process"),
+			semconv.MessagingDestinationName(c.queueName),
+			semconv.MessagingMessageID(aws.ToString(m.MessageId)),
+		),
+	}
+	if producer := trace.SpanContextFromContext(parent); producer.IsValid() {
+		opts = append(opts, trace.WithLinks(trace.Link{SpanContext: producer}))
+	}
+	return otel.Tracer(serviceName).Start(parent, "process "+c.queueName, opts...)
+}
+
+// withSpan liga o otelaws só nesta chamada, e não no cliente SQS inteiro (ADR 0049).
+func withSpan(o *sqs.Options) {
+	otelaws.AppendMiddlewares(&o.APIOptions)
 }
 
 // Devolve true quando a mensagem pode ser apagada da fila.
 func (c *Consumer) process(ctx context.Context, m types.Message) bool {
 	var ev DonationEvent
 	if err := json.Unmarshal([]byte(aws.ToString(m.Body)), &ev); err != nil || !ev.valid() {
-		slog.Error("evento ilegível", "mensagem", aws.ToString(m.MessageId), "erro", err)
+		slog.ErrorContext(ctx, "evento ilegível", "mensagem", aws.ToString(m.MessageId), "erro", err)
 		return false
 	}
 
 	cause, err := c.ngos.Cause(ctx, ev.NgoID)
+	ngoMissing := errors.Is(err, ErrNGONotFound)
 	switch {
-	case errors.Is(err, ErrNGONotFound):
-		slog.Warn("doação para ONG inexistente", "doacao", ev.ID, "ngo_id", ev.NgoID)
+	case ngoMissing:
+		slog.WarnContext(ctx, "doação para ONG inexistente", "doacao", ev.ID, "ngo_id", ev.NgoID)
 		cause = unknownCause
 	case err != nil:
-		slog.Error("erro ao consultar a ONG", "doacao", ev.ID, "ngo_id", ev.NgoID, "erro", err)
+		slog.ErrorContext(ctx, "erro ao consultar a ONG", "doacao", ev.ID, "ngo_id", ev.NgoID, "erro", err)
 		return false
 	case cause == "":
 		cause = unknownCause
@@ -130,12 +181,15 @@ func (c *Consumer) process(ctx context.Context, m types.Message) bool {
 	err = c.recorder.Record(ctx, ev, DayInSaoPaulo(ev.CreatedAt), cause)
 	switch {
 	case errors.Is(err, ErrAlreadyRecorded):
-		slog.Info("doação já somada", "doacao", ev.ID)
+		slog.InfoContext(ctx, "doação já somada", "doacao", ev.ID)
 	case err != nil:
-		slog.Error("erro ao gravar os totais", "doacao", ev.ID, "erro", err)
+		slog.ErrorContext(ctx, "erro ao gravar os totais", "doacao", ev.ID, "erro", err)
 		return false
 	default:
-		slog.Info("doação somada", "doacao", ev.ID, "causa", cause, "valor", ev.Amount.String())
+		// Só conta depois de gravar: duplicata e falha que volta para a fila não contam duas vezes.
+		amount, _ := ev.Amount.Float64()
+		c.metrics.Recorded(ctx, amount, cause, ngoMissing)
+		slog.InfoContext(ctx, "doação somada", "doacao", ev.ID, "causa", cause, "valor", ev.Amount.String())
 	}
 	return true
 }
