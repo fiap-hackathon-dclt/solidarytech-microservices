@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 const (
@@ -50,6 +53,60 @@ func TestHealth(t *testing.T) {
 
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "donation-service") {
 		t.Errorf("health = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDonationHealth(t *testing.T) {
+	tests := []struct {
+		name   string
+		expect func(*sqlmock.ExpectedPing)
+		want   int
+	}{
+		{"banco responde", func(*sqlmock.ExpectedPing) {}, http.StatusOK},
+		{"banco recusa", func(p *sqlmock.ExpectedPing) { p.WillReturnError(errBancoOff) }, http.StatusServiceUnavailable},
+		{"banco não responde a tempo", func(p *sqlmock.ExpectedPing) { p.WillDelayFor(healthTimeout + time.Second) }, http.StatusServiceUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			tt.expect(mock.ExpectPing())
+
+			rec := call((&App{DB: db}).DonationHealthHandler, http.MethodGet, "")
+
+			if rec.Code != tt.want {
+				t.Errorf("status = %d, esperado %d", rec.Code, tt.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("o banco não foi consultado: %v", err)
+			}
+		})
+	}
+}
+
+// A sonda roda a cada 30 s: se entrasse na telemetria, encheria os traces e o SLI de teste.
+func TestHealthChecksStayOutOfTelemetry(t *testing.T) {
+	spans := tracetest.NewSpanRecorder()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	ok := func(http.ResponseWriter, *http.Request) {}
+	mux := http.NewServeMux()
+	for _, path := range []string{"/health", "/donations/health", "/donations"} {
+		mux.HandleFunc(path, ok)
+	}
+	h := instrument(mux)
+	for _, path := range []string{"/health", "/donations/health", "/donations"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+	}
+
+	if got := len(spans.Ended()); got != 1 {
+		t.Errorf("spans = %d, esperado 1, só o do /donations", got)
 	}
 }
 

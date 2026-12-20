@@ -27,6 +27,7 @@ O **`analytics-service` fica fora do caminho crítico**: lê os eventos depois q
 | `ngo-service` | `GET /ngos/<id>` | Busca uma ONG. Inexistente responde `404` |
 | `donation-service` | `POST /donations` | Registra uma doação: `ngo_id`, `amount`, `donor_name`. Publica o evento na fila SQS, se configurada |
 | `donation-service` | `GET /donations` | Lista as doações |
+| `donation-service` | `GET /donations/health` | Diz se dá para doar: `200` com o banco respondendo, `503` em até 2 s se ele não responder. Só para a sonda externa; o Kubernetes e o ALB usam o `/health` ([ADR 0063](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0063-health-check-pelo-blackbox-numa-rota-de-dependencias.md)) |
 | `volunteer-service` | `POST /volunteers` | Cadastra um voluntário: `name`, `email`, `ngo_id` |
 | `volunteer-service` | `GET /volunteers/<ngo_id>` | Lista os voluntários de uma ONG |
 | `analytics-service` | `GET /totais/causas?dia=AAAA-MM-DD` | Ranking das causas no dia, por valor arrecadado. Sem `dia`, usa o dia de hoje em Brasília |
