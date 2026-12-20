@@ -22,6 +22,9 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
+// Menor que o tempo limite da sonda: a resposta é um 503, e não uma conexão cortada.
+const healthTimeout = 2 * time.Second
+
 type Donation struct {
 	ID        int       `json:"id"`
 	NgoID     int       `json:"ngo_id"`
@@ -90,6 +93,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", app.HealthHandler)
+	mux.HandleFunc("/donations/health", app.DonationHealthHandler)
 	mux.HandleFunc("/donations", app.DonationHandler)
 
 	srv := &http.Server{
@@ -131,12 +135,12 @@ func openDB(dsn string) (*sql.DB, error) {
 	return stdlib.OpenDB(*cfg), nil
 }
 
-// instrument cria um span por requisição, nomeado pela rota e com o http.route, e deixa o /health de fora.
+// instrument cria um span por requisição, nomeado pela rota e com o http.route, e deixa os health checks de fora.
 func instrument(mux *http.ServeMux) http.Handler {
 	return otelhttp.NewHandler(otelhttp.RouteMiddleware(mux), "",
 		otelhttp.WithRouteTracking(),
 		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path != "/health"
+			return r.URL.Path != "/health" && r.URL.Path != "/donations/health"
 		}),
 	)
 }
@@ -146,6 +150,24 @@ func (a *App) HealthHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write([]byte(`{"status":"ok","service":"donation-service"}`)); err != nil {
 		slog.ErrorContext(r.Context(), "Erro ao escrever a resposta", "erro", err)
+	}
+}
+
+// DonationHealthHandler diz se dá para doar agora: 503 quando o banco não responde. Só para a sonda (ADR 0063).
+func (a *App) DonationHealthHandler(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), healthTimeout)
+	defer cancel()
+
+	status, body := http.StatusOK, `{"status":"ok","database":"ok"}`
+	if err := a.DB.PingContext(ctx); err != nil {
+		slog.ErrorContext(ctx, "O banco de dados não respondeu à sonda", "erro", err)
+		status, body = http.StatusServiceUnavailable, `{"status":"fail","database":"fail"}`
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write([]byte(body)); err != nil {
+		slog.ErrorContext(ctx, "Erro ao escrever a resposta", "erro", err)
 	}
 }
 
