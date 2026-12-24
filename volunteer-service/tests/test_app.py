@@ -1,10 +1,10 @@
 import pytest
-from boto3.dynamodb.conditions import Attr
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 VOLUNTEER = {"name": "Ana", "email": "ana@exemplo.org", "ngo_id": 1}
 THROTTLED = ClientError(
-    {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "limite de leitura"}}, "Scan"
+    {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "limite de leitura"}}, "Query"
 )
 
 
@@ -61,17 +61,31 @@ def test_register_volunteer_rejects_invalid_ngo_id(client, table, ngo_id):
 
 
 def test_list_volunteers_by_ngo(client, table):
-    table.scan.return_value = {"Items": [{"volunteer_id": "v1", "name": "Ana", "ngo_id": 1}]}
+    table.query.return_value = {"Items": [{"volunteer_id": "v1", "name": "Ana", "ngo_id": 1}]}
 
     resp = client.get("/volunteers/1")
 
     assert resp.status_code == 200
     assert resp.get_json()[0]["name"] == "Ana"
-    table.scan.assert_called_once_with(FilterExpression=Attr("ngo_id").eq(1))
+    table.query.assert_called_once_with(IndexName="ngo_id-index", KeyConditionExpression=Key("ngo_id").eq(1))
+
+
+def test_list_volunteers_reads_every_page(client, table):
+    next_page = {"volunteer_id": "v1", "ngo_id": 1}
+    table.query.side_effect = [
+        {"Items": [{"name": "Ana"}], "LastEvaluatedKey": next_page},
+        {"Items": [{"name": "Bia"}]},
+    ]
+
+    resp = client.get("/volunteers/1")
+
+    assert resp.status_code == 200
+    assert [v["name"] for v in resp.get_json()] == ["Ana", "Bia"]
+    assert table.query.call_args.kwargs["ExclusiveStartKey"] == next_page
 
 
 def test_list_volunteers_without_results(client, table):
-    table.scan.return_value = {}
+    table.query.return_value = {"Items": []}
 
     resp = client.get("/volunteers/1")
 
@@ -80,7 +94,7 @@ def test_list_volunteers_without_results(client, table):
 
 
 def test_list_volunteers_dynamodb_error(client, table, caplog):
-    table.scan.side_effect = THROTTLED
+    table.query.side_effect = THROTTLED
 
     resp = client.get("/volunteers/1")
 

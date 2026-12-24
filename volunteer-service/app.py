@@ -5,6 +5,7 @@ import time
 import uuid
 
 import boto3
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import BotoCoreError
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request
@@ -64,13 +65,16 @@ def register_volunteer():
 
 @app.route('/volunteers/<int:ngo_id>', methods=['GET'])
 def get_volunteers_by_ngo(ngo_id):
+    query = {'IndexName': 'ngo_id-index', 'KeyConditionExpression': Key('ngo_id').eq(ngo_id)}
+    volunteers = []
     try:
-        # Nota para avaliação dos alunos: Operação Scan simplificada para fins de desenvolvimento.
-        # Em cenários complexos de produção, índices globais secundários (GSI) seriam exigidos.
-        response = table.scan(
-            FilterExpression=boto3.dynamodb.conditions.Attr('ngo_id').eq(ngo_id)
-        )
-        return jsonify(response.get('Items', [])), 200
+        # O DynamoDB devolve até 1 MB por vez: sem pedir o resto, a lista vem incompleta (desafio 0043).
+        while True:
+            page = table.query(**query)
+            volunteers.extend(page['Items'])
+            if 'LastEvaluatedKey' not in page:
+                return jsonify(volunteers), 200
+            query['ExclusiveStartKey'] = page['LastEvaluatedKey']
     except Exception:
         log.exception("Erro ao buscar dados no DynamoDB")
         return jsonify({"error": "Erro interno"}), 500
