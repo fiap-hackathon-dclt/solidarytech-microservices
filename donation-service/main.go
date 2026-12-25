@@ -5,10 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -24,6 +28,9 @@ import (
 
 // Menor que o tempo limite da sonda: a resposta é um 503, e não uma conexão cortada.
 const healthTimeout = 2 * time.Second
+
+// Teto da listagem: sem ele, cada GET lê a tabela inteira (desafio 0032).
+const pageSize = 50
 
 type Donation struct {
 	ID        int       `json:"id"`
@@ -171,6 +178,26 @@ func (a *App) DonationHealthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// parseBefore lê o marcador da página. Sem ele, a lista começa na doação mais recente.
+func parseBefore(rawQuery string) (int32, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return 0, err
+	}
+	if !query.Has("before") {
+		return math.MaxInt32, nil
+	}
+	// 32 bits, como a coluna id: um número maior passaria daqui e viraria 500 no banco.
+	id, err := strconv.ParseInt(query.Get("before"), 10, 32)
+	if err != nil {
+		return 0, err
+	}
+	if id < 1 {
+		return 0, errors.New("o marcador deve ser maior que zero")
+	}
+	return int32(id), nil
+}
+
 func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	w.Header().Set("Content-Type", "application/json")
@@ -207,7 +234,17 @@ func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodGet {
-		rows, err := a.DB.QueryContext(ctx, "SELECT id, ngo_id, amount, donor_name, status, created_at FROM donations ORDER BY id DESC")
+		before, err := parseBefore(r.URL.RawQuery)
+		if err != nil {
+			http.Error(w, `{"error":"before deve ser o id de uma doação"}`, http.StatusBadRequest)
+			return
+		}
+
+		// Uma além da página: se ela vier, existe próxima.
+		rows, err := a.DB.QueryContext(ctx,
+			"SELECT id, ngo_id, amount, donor_name, status, created_at FROM donations WHERE id < $1 ORDER BY id DESC LIMIT $2",
+			before, pageSize+1,
+		)
 		if err != nil {
 			slog.ErrorContext(ctx, "Erro ao listar doações", "erro", err)
 			http.Error(w, `{"error":"Erro interno"}`, http.StatusInternalServerError)
@@ -233,6 +270,11 @@ func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(ctx, "Erro ao percorrer as doações", "erro", err)
 			http.Error(w, `{"error":"Erro interno"}`, http.StatusInternalServerError)
 			return
+		}
+
+		if len(donations) > pageSize {
+			donations = donations[:pageSize]
+			w.Header().Set("Link", fmt.Sprintf(`</donations?before=%d>; rel="next"`, donations[pageSize-1].ID))
 		}
 
 		if err := json.NewEncoder(w).Encode(donations); err != nil {

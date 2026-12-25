@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,7 @@ import (
 
 const (
 	insertQuery = "INSERT INTO donations (ngo_id, amount, donor_name, status) VALUES ($1, $2, $3, $4) RETURNING id, amount, created_at"
-	selectQuery = "SELECT id, ngo_id, amount, donor_name, status, created_at FROM donations ORDER BY id DESC"
+	selectQuery = "SELECT id, ngo_id, amount, donor_name, status, created_at FROM donations WHERE id < $1 ORDER BY id DESC LIMIT $2"
 )
 
 var (
@@ -44,6 +45,12 @@ func newApp(t *testing.T) (*App, sqlmock.Sqlmock) {
 func call(h http.HandlerFunc, method, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	h(rec, httptest.NewRequest(method, "/donations", strings.NewReader(body)))
+	return rec
+}
+
+func list(app *App, query string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	app.DonationHandler(rec, httptest.NewRequest(http.MethodGet, "/donations"+query, nil))
 	return rec
 }
 
@@ -153,22 +160,93 @@ func TestCreateDonationDatabaseError(t *testing.T) {
 }
 
 func TestListDonations(t *testing.T) {
+	tests := []struct {
+		name   string
+		query  string
+		before int
+	}{
+		{"sem marcador, começa na mais recente", "", math.MaxInt32},
+		{"com marcador, continua de onde parou", "?before=3", 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app, mock := newApp(t)
+			mock.ExpectQuery(selectQuery).WithArgs(tt.before, 51).WillReturnRows(sqlmock.NewRows(columns).
+				AddRow(2, 1, 50.25, "Bruno", "APPROVED", createdAt).
+				AddRow(1, 2, 10.56, "Ana", "APPROVED", createdAt))
+
+			rec := list(app, tt.query)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, esperado 200", rec.Code)
+			}
+			var got []Donation
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 2 || got[0].ID != 2 || got[1].DonorName != "Ana" {
+				t.Errorf("lista = %+v", got)
+			}
+		})
+	}
+}
+
+// A lista cortada precisa avisar: sem o Link, quem chama toma a página pelo total.
+func TestListDonationsNextPage(t *testing.T) {
+	tests := []struct {
+		name     string
+		stored   int
+		wantLen  int
+		wantLink string
+	}{
+		{"cabe numa página", 50, 50, ""},
+		{"sobra uma doação", 51, 50, `</donations?before=2>; rel="next"`},
+		{"não há mais doações", 0, 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app, mock := newApp(t)
+			rows := sqlmock.NewRows(columns)
+			for id := tt.stored; id > 0; id-- {
+				rows.AddRow(id, 1, 10.0, "Ana", "APPROVED", createdAt)
+			}
+			mock.ExpectQuery(selectQuery).WillReturnRows(rows)
+
+			rec := list(app, "")
+
+			if got := rec.Header().Get("Link"); got != tt.wantLink {
+				t.Errorf("Link = %q, esperado %q", got, tt.wantLink)
+			}
+			var got []Donation
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got == nil || len(got) != tt.wantLen {
+				t.Errorf("lista com %d doações (nula: %t), esperado %d", len(got), got == nil, tt.wantLen)
+			}
+		})
+	}
+}
+
+func TestListDonationsAcceptsFirstID(t *testing.T) {
 	app, mock := newApp(t)
-	mock.ExpectQuery(selectQuery).WillReturnRows(sqlmock.NewRows(columns).
-		AddRow(2, 1, 50.25, "Bruno", "APPROVED", createdAt).
-		AddRow(1, 2, 10.56, "Ana", "APPROVED", createdAt))
+	mock.ExpectQuery(selectQuery).WithArgs(1, 51).WillReturnRows(sqlmock.NewRows(columns))
 
-	rec := call(app.DonationHandler, http.MethodGet, "")
+	if rec := list(app, "?before=1"); rec.Code != http.StatusOK {
+		t.Errorf("status = %d, esperado 200", rec.Code)
+	}
+}
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, esperado 200", rec.Code)
-	}
-	var got []Donation
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0].ID != 2 || got[1].DonorName != "Ana" {
-		t.Errorf("lista = %+v", got)
+// Erro de quem chama é 400: um 500 gastaria o error budget do serviço.
+func TestListDonationsRejectsInvalidMarker(t *testing.T) {
+	for _, before := range []string{"", "abc", "0", "-5", "1.5", "2147483648", "%zz", "100;x"} {
+		t.Run(before, func(t *testing.T) {
+			app, _ := newApp(t)
+
+			if rec := list(app, "?before="+before); rec.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, esperado 400", rec.Code)
+			}
+		})
 	}
 }
 
