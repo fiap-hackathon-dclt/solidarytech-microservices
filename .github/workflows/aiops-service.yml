@@ -1,0 +1,33 @@
+name: aiops-service
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "aiops-service/**"
+      - ".github/workflows/aiops-service.yml"
+  push:
+    branches: [main]
+    paths:
+      - "aiops-service/**"
+      - ".github/workflows/aiops-service.yml"
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Sem cd por enquanto: ele grava a tag num arquivo do gitops que ainda não existe.
+  ci:
+    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/python-ci.yml@v2.1.0
+    with:
+      working-directory: aiops-service
+      ecr-repository: solidarytech/aiops-service
+      publish: true
+      no-cache-stages: runtime
+    secrets:
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}

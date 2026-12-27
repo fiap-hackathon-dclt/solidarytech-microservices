@@ -1,0 +1,129 @@
+import json
+from datetime import datetime
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from memoria import BRASILIA
+
+
+class SlackRecusou(Exception):
+    pass
+
+
+def enviar(url, texto):
+    corpo = json.dumps({"text": texto}).encode()
+    try:
+        pedido = Request(url, data=corpo, headers={"Content-Type": "application/json"})
+        with urlopen(pedido, timeout=10):
+            return
+    except HTTPError as erro:
+        motivo = f"HTTP {erro.code}"
+    except (OSError, ValueError) as erro:
+        motivo = type(erro).__name__
+    # Fora do except e sem o erro original: o endereço do webhook é segredo e não pode ir para o log.
+    raise SlackRecusou(motivo)
+
+
+def montar(alerta, fatos, agora):
+    linhas = [
+        f"*Fatos: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
+        *_servicos(alerta, fatos),
+        *_logs(fatos["logs"]),
+        *_cluster(alerta, fatos),
+        f"*Não consegui ver:* {'; '.join(fatos['nao_vi'])}",
+        "_São fatos, sem hipótese. O diagnóstico é do analista._",
+    ]
+    return "\n".join(linhas)
+
+
+def _servicos(alerta, fatos):
+    agora, antes = fatos["servicos_agora"], fatos["servicos_antes"] or {}
+    if agora is None:
+        return []
+    linhas, normais = [], []
+    for servico, medida in agora.items():
+        if servico != alerta.servico and _normal(medida, antes.get(servico)):
+            normais.append(_curto(servico))
+        else:
+            linha = f"*{servico}:* {_medida(medida, antes.get(servico))}"
+            linhas.insert(0, linha) if servico == alerta.servico else linhas.append(linha)
+    if normais:
+        linhas.append(f"*Vizinhos normais:* {', '.join(normais)}")
+    return linhas
+
+
+def _normal(medida, antes):
+    if medida is None or medida["erro_pct"] >= 1:
+        return False
+    p95 = medida["p95_ms"] or 0
+    return p95 <= 100 or (antes is not None and p95 <= 2 * (antes["p95_ms"] or 0))
+
+
+def _medida(medida, antes):
+    if medida is None:
+        return "nenhum pedido agora" + (f" (antes {_n(antes['por_minuto'])}/min)" if antes else "")
+    partes = [
+        f"{_n(medida['erro_pct'])}% de erro" + (f" (antes {_n(antes['erro_pct'])}%)" if antes else ""),
+        f"{_n(medida['por_minuto'])} pedidos/min" + (f" (antes {_n(antes['por_minuto'])})" if antes else ""),
+    ]
+    if medida["p95_ms"] is not None:
+        comparado = antes and antes["p95_ms"] is not None
+        partes.append(f"p95 de {_tempo(medida['p95_ms'])}" + (f" (antes {_tempo(antes['p95_ms'])})" if comparado else ""))
+    return ", ".join(partes) + ("" if antes else ", sem medida de antes")
+
+
+def _logs(logs):
+    if logs is None:
+        return []
+    if not logs["grupos"]:
+        return ["*Logs:* nenhum erro na última hora"]
+    total = f"{logs['total']} ou mais" if logs["cortado"] else str(logs["total"])
+    return [f"*Logs:* {total} erros na última hora"] + [
+        f"• {g['vezes']}x {_curto(g['servico'])}: {_limpo(g['texto'])}" for g in logs["grupos"]
+    ]
+
+
+def _cluster(alerta, fatos):
+    partes = []
+    if fatos["deployments"] is not None:
+        for nome, d in fatos["deployments"].items():
+            if nome == alerta.servico or d["prontos"] < d["esperados"]:
+                partes.append(f"{_curto(nome)} com {d['prontos']} de {d['esperados']} pods prontos")
+        deploys = [
+            f"deploy do {_curto(nome)} às {_hora(datetime.fromisoformat(d['deploy']['quando']))} ({d['deploy']['versao']})"
+            for nome, d in fatos["deployments"].items()
+            if d["deploy"]
+        ]
+        partes += deploys or ["nenhum deploy na última hora"]
+    if fatos["pods"] is not None:
+        partes += [f"{p['pod']}: {p['problema']}" for p in fatos["pods"]] or ["nenhum reinício"]
+    linhas = [f"*Cluster:* {', '.join(partes)}"] if partes else []
+    return linhas + [
+        f"• {e['vezes']}x {e['objeto']}: {e['motivo']}, {_limpo(e['texto'])}" for e in fatos["eventos"] or []
+    ]
+
+
+def _limpo(texto):
+    # O Slack lê <...> como link ou menção: um log com <!channel> chamaria o canal inteiro.
+    return " ".join(texto.split()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _curto(servico):
+    return servico.removesuffix("-service")
+
+
+def _n(valor):
+    return f"{valor:g}".replace(".", ",")
+
+
+def _tempo(ms):
+    return f"{ms} ms" if ms < 1000 else f"{_n(round(ms / 1000, 1))} s"
+
+
+def _hora(momento):
+    return momento.astimezone(BRASILIA).strftime("%Hh%M")
+
+
+def _desde(inicio, agora):
+    dia = inicio.astimezone(BRASILIA)
+    return _hora(inicio) + ("" if dia.date() == agora.astimezone(BRASILIA).date() else f" de {dia:%d/%m}")
