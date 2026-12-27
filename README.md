@@ -12,10 +12,13 @@ O código de partida é o fornecido pelo curso em [`dougls/hackathon-DCLT`](http
 | [`donation-service`](donation-service/) | Go | PostgreSQL · SQS | `8082` | Processamento das doações e publicação de eventos na fila |
 | [`volunteer-service`](volunteer-service/) | Python · Flask | DynamoDB | `8083` | Cadastro de voluntários por ONG |
 | [`analytics-service`](analytics-service/) | Go | SQS · DynamoDB | `8084` | Consome a fila de doações e soma a arrecadação por ONG, causa e dia |
+| [`aiops-service`](aiops-service/) | Python | SQS · DynamoDB | nenhuma | Recebe um alerta grave, consulta métricas, logs e cluster, e manda os fatos no Slack |
 
 O **`donation-service` é o caminho crítico** da plataforma: é onde estão os SLOs, o error budget e o RPO do plano de continuidade, e é ele que recebe prioridade em toda decisão de arquitetura.
 
 O **`analytics-service` fica fora do caminho crítico**: lê os eventos depois que a doação já foi gravada e respondida. Se ele parar, as doações continuam, e os eventos esperam na fila. As decisões que o desenharam estão nas [ADRs 0009 a 0017](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes).
+
+O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e por enquanto só reúne fatos, sem IA. As decisões estão nas [ADRs 0098 a 0102](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). Ele ainda não roda no cluster: a esteira só publica a imagem, e ele fica fora do `docker compose`.
 
 ## API
 
@@ -107,3 +110,5 @@ Para as tabelas: `dynamodb scan --table-name SolidaryTechVolunteers --endpoint-u
 | `volunteer-service` | `AWS_REGION` | não; padrão `us-east-1` |
 | `analytics-service` | `PORT` | não; padrão `8084` |
 | `analytics-service` | `AWS_REGION`, `AWS_SQS_URL`, `AWS_DYNAMODB_TABLE`, `NGO_SERVICE_URL` | sim; sem qualquer uma, o serviço não sobe e diz qual falta |
+| `aiops-service` | `AWS_SQS_URL`, `AWS_DYNAMODB_TABLE`, `SLACK_WEBHOOK_URL`, `THANOS_URL`, `LOKI_URL` | sim; sem qualquer uma, o serviço não sobe e diz qual falta |
+| `aiops-service` | `AWS_REGION`, `KUBERNETES_URL` | não; padrões `us-east-1` e o endereço do cluster onde ele roda |

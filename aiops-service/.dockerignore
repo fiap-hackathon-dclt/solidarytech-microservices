@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+Dockerfile
+.dockerignore
+conftest.py
+tests/
