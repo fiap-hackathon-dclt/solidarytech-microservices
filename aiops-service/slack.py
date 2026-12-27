@@ -1,9 +1,20 @@
 import json
+import logging
+import time
 from datetime import datetime
+from functools import partial
+from http.client import HTTPException, InvalidURL
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from memoria import BRASILIA
+from prazo import com_prazo
+
+log = logging.getLogger(__name__)
+
+TENTATIVAS = 3
+TEMPO_LIMITE = 10
+CONFIANCA = {"alta": "alta", "media": "média", "baixa": "baixa"}
 
 
 class SlackRecusou(Exception):
@@ -12,28 +23,64 @@ class SlackRecusou(Exception):
 
 def enviar(url, texto):
     corpo = json.dumps({"text": texto}).encode()
-    try:
-        pedido = Request(url, data=corpo, headers={"Content-Type": "application/json"})
-        with urlopen(pedido, timeout=10):
+    for tentativa in range(1, TENTATIVAS + 1):
+        motivo, insistir = _tentar(url, corpo)
+        if not motivo:
             return
-    except HTTPError as erro:
-        motivo = f"HTTP {erro.code}"
-    except (OSError, ValueError) as erro:
-        motivo = type(erro).__name__
-    # Fora do except e sem o erro original: o endereço do webhook é segredo e não pode ir para o log.
+        log.warning("Slack, tentativa %s: %s", tentativa, motivo)
+        if not insistir or tentativa == TENTATIVAS:
+            break
+        # Esperar aqui custa segundos; devolver o alerta à fila refaz e cobra a análise inteira.
+        time.sleep(2**tentativa)
     raise SlackRecusou(motivo)
 
 
-def montar(alerta, fatos, agora):
+def _tentar(url, corpo):
+    # Só o motivo sai daqui: o endereço do webhook é segredo, e o erro original o levaria para o log.
+    try:
+        com_prazo(TEMPO_LIMITE, partial(_postar, url, corpo))
+        return "", False
+    except HTTPError as erro:
+        return f"HTTP {erro.code}", erro.code == 429 or erro.code >= 500
+    except (ValueError, InvalidURL) as erro:
+        return type(erro).__name__, False
+    except (OSError, HTTPException) as erro:
+        return type(erro).__name__, True
+
+
+def _postar(url, corpo):
+    with urlopen(Request(url, data=corpo, headers={"Content-Type": "application/json"}), timeout=TEMPO_LIMITE):
+        pass
+
+
+def montar(alerta, fatos, agora, investigacao=None, aviso=""):
+    diagnostico = investigacao.diagnostico if investigacao else None
+    tipo = "Diagnóstico" if diagnostico else "Fatos"
     linhas = [
-        f"*Fatos: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
+        f"*{tipo}: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
+        *(_diagnostico(diagnostico) if diagnostico else []),
         *_servicos(alerta, fatos),
         *_logs(fatos["logs"]),
         *_cluster(alerta, fatos),
-        f"*Não consegui ver:* {'; '.join(fatos['nao_vi'])}",
-        "_São fatos, sem hipótese. O diagnóstico é do analista._",
+        f"*Não consegui ver:* {'; '.join(fatos['nao_vi'] + _nao_viu(diagnostico))}",
+        *([f"*Sem hipótese:* {_limpo(investigacao.falha)}"] if investigacao and investigacao.falha else []),
+        *([f":warning: {aviso}"] if aviso else []),
+        "_Quem confirma o diagnóstico é o analista._",
     ]
     return "\n".join(linhas)
+
+
+def _diagnostico(d):
+    if d["confianca"] == "sem_hipotese":
+        linhas = [f"*Não achei a causa.* {_limpo(d['hipotese'])}"]
+    else:
+        linhas = [f"*Hipótese* (confiança {CONFIANCA[d['confianca']]}): {_limpo(d['hipotese'])}"]
+    linhas += [f"• {_limpo(evidencia)}" for evidencia in d["evidencias"]]
+    return [*linhas, f"*O que fazer:* {_limpo(d['o_que_fazer'])}", "", "*Fatos*"]
+
+
+def _nao_viu(diagnostico):
+    return [_limpo(item) for item in diagnostico["nao_consegui_ver"]] if diagnostico else []
 
 
 def _servicos(alerta, fatos):
@@ -68,7 +115,9 @@ def _medida(medida, antes):
     ]
     if medida["p95_ms"] is not None:
         comparado = antes and antes["p95_ms"] is not None
-        partes.append(f"p95 de {_tempo(medida['p95_ms'])}" + (f" (antes {_tempo(antes['p95_ms'])})" if comparado else ""))
+        partes.append(
+            f"p95 de {_tempo(medida['p95_ms'])}" + (f" (antes {_tempo(antes['p95_ms'])})" if comparado else "")
+        )
     return ", ".join(partes) + ("" if antes else ", sem medida de antes")
 
 

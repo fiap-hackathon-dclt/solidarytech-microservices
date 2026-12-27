@@ -1,14 +1,18 @@
 import json
+import time
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
+from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
 import perguntas
 from alerta import traduzir
 from fila import Mensagem
 from memoria import PODE_RESERVAR, Memoria
+from modelo import SemModelo
 
 AGORA = datetime.now(UTC).replace(microsecond=0)
 INICIO = AGORA - timedelta(minutes=15)
@@ -28,12 +32,13 @@ def mensagem(id="msg-1", **mudancas):
 
 
 class TabelaFalsa:
-    """Guarda as linhas e aplica a mesma condição da reserva."""
+    """Guarda as linhas, aplica a mesma condição da reserva e recusa os tipos que o DynamoDB recusa."""
 
     def __init__(self):
         self.linhas = {}
 
     def put_item(self, Item, ConditionExpression=None, ExpressionAttributeValues=None):
+        TypeSerializer().serialize(Item)
         chave = (Item["PK"], Item["SK"])
         if ConditionExpression:
             assert ConditionExpression == PODE_RESERVAR
@@ -47,6 +52,12 @@ class TabelaFalsa:
                 raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
         self.linhas[chave] = Item
 
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues, ReturnValues):
+        assert UpdateExpression == "ADD usd :valor"
+        linha = self.linhas.setdefault((Key["PK"], Key["SK"]), {**Key, "usd": Decimal(0)})
+        linha["usd"] += ExpressionAttributeValues[":valor"]
+        return {"Attributes": {"usd": linha["usd"]}}
+
     def do_tipo(self, prefixo):
         return [linha for (pk, _), linha in self.linhas.items() if pk.startswith(prefixo)]
 
@@ -58,7 +69,9 @@ class FontesFalsas:
         self.trafego = dict.fromkeys(perguntas.SERVICOS, 95.0)
         self.erros = {}
         self.p95 = dict.fromkeys(perguntas.SERVICOS, 0.006)
-        self.logs = []
+        self.linhas = []
+        self.resultado = []
+        self.pedidos = []
         self.objetos = {"deployments": [], "pods": [], "events": []}
         self.fora = {}
 
@@ -71,12 +84,72 @@ class FontesFalsas:
         por_consulta = {perguntas.TRAFEGO: self.trafego, perguntas.ERROS: self.erros, perguntas.P95: self.p95}
         return self._responder("thanos", por_consulta[consulta])
 
-    def erros_nos_logs(self, desde, ate):
-        return self._responder("loki", self.logs)
+    def logs(self, desde, ate, servico="", so_erros=True):
+        self.pedidos.append((servico, so_erros, AGORA - desde, AGORA - ate))
+        return self._responder("loki", [(s, texto, AGORA) for s, texto in self.linhas])
+
+    def series(self, consulta, desde, ate, passo_s):
+        self.pedidos.append((consulta, ate - desde, passo_s))
+        return self._responder("thanos", self.resultado)
 
     def cluster(self, caminho):
         tipo = caminho.partition("?")[0].rpartition("/")[2]
         return self._responder(tipo, self.objetos[tipo])
+
+
+DIAGNOSTICO = {
+    "confianca": "media",
+    "hipotese": "O banco recusou conexões.",
+    "evidencias": ["41 erros de conexão desde 14h02"],
+    "o_que_fazer": "Ver o estado do banco.",
+    "nao_consegui_ver": ["o banco, na AWS"],
+}
+
+
+def pedir(nome, /, **argumentos):
+    return {"type": "function_call", "call_id": f"c-{nome}", "name": nome, "arguments": json.dumps(argumentos)}
+
+
+def entregar(**mudancas):
+    return [pedir("entregar_diagnostico", **{**DIAGNOSTICO, **mudancas})]
+
+
+SEM_IA = SemModelo("a chave da OpenAI não está cadastrada")
+
+
+class ModeloFalso:
+    """Responde o roteiro, na ordem. O último se repete; um erro é levantado."""
+
+    nome = "modelo-falso"
+
+    def __init__(self, *roteiro):
+        self.roteiro = list(roteiro)
+        self.conversas, self.escolhas, self.prazos = [], [], []
+        self.gasto, self.tokens = Decimal("0.01"), 1000
+
+    def pedir(self, instrucoes, conversa, ferramentas, escolha, segundos):
+        self.conversas.append(list(conversa))
+        self.escolhas.append(escolha)
+        self.prazos.append(segundos)
+        saida = self.roteiro.pop(0) if len(self.roteiro) > 1 else self.roteiro[0]
+        if isinstance(saida, Exception):
+            raise saida
+        return saida
+
+
+class Relogio:
+    def __init__(self):
+        self.agora = 1000.0
+
+    def __call__(self):
+        return self.agora
+
+
+@pytest.fixture
+def relogio(monkeypatch):
+    novo = Relogio()
+    monkeypatch.setattr(time, "monotonic", novo)
+    return novo
 
 
 @pytest.fixture

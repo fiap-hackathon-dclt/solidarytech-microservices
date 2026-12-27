@@ -87,8 +87,8 @@ def test_resposta_inesperada_nao_derruba_a_analise(alerta, fontes):
 
 
 def test_erros_repetidos_viram_uma_linha_com_a_contagem(alerta, fontes):
-    fontes.logs = [("donation-service", f"pedido {n}: conexão recusada por 10.0.0.{n}:5432") for n in range(41)]
-    fontes.logs.append(("ngo-service", "tempo esgotado"))
+    fontes.linhas = [("donation-service", f"pedido {n}: conexão recusada por 10.0.0.{n}:5432") for n in range(41)]
+    fontes.linhas.append(("ngo-service", "tempo esgotado"))
 
     logs = fazer(alerta, fontes)["logs"]
 

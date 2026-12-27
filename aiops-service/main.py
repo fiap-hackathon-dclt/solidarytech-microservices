@@ -1,26 +1,51 @@
+import json
 import logging
 import os
 import sys
 import time
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from functools import partial
 
 import boto3
+from botocore.config import Config
 
 import perguntas
 import slack
 from alerta import traduzir
+from consultas import Consultas
+from emails import sem_email
 from fila import Fila
 from fontes import Fontes
+from investigacao import investigar
 from memoria import Memoria
+from modelo import Modelo, SemModelo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 log = logging.getLogger(__name__)
 
 OBRIGATORIAS = ("AWS_SQS_URL", "AWS_DYNAMODB_TABLE", "SLACK_WEBHOOK_URL", "THANOS_URL", "LOKI_URL")
+# No padrão do boto, uma tabela muda seguraria cada chamada por 4 min, e o Job acabaria antes do aviso.
+TABELA = Config(connect_timeout=5, read_timeout=5, retries={"total_max_attempts": 2})
+# US$ por milhão de tokens: trocar de modelo é trocar o nome e os preços.
+PRECOS = '{"entrada":0.10,"cache":0.01,"gravacao":0.125,"saida":0.50}'
 
 
-def processar(fila, memoria, fontes, enviar):
+def _numero(nome, padrao):
+    # O pod só nasce com um alerta: parar por um valor errado seria perder o aviso.
+    try:
+        return Decimal(os.getenv(nome, padrao))
+    except InvalidOperation:
+        log.error("%s não é um número: vale o padrão, %s", nome, padrao)
+        return Decimal(padrao)
+
+
+MAX_CONSULTAS = int(_numero("IA_MAX_CONSULTAS", "15"))
+TEMPO_LIMITE_S = int(_numero("IA_TEMPO_LIMITE_S", "300"))
+AVISO_USD = _numero("IA_AVISO_USD", "4")
+
+
+def processar(fila, memoria, fontes, enviar, modelo):
     mensagem = fila.receber()
     if mensagem is None:
         log.info("Fila vazia")
@@ -36,12 +61,41 @@ def processar(fila, memoria, fontes, enviar):
         fila.apagar(mensagem)
         return
     fatos = perguntas.fazer(alerta, fontes, agora)
-    texto = slack.montar(alerta, fatos, agora)
+    investigacao = investigar(alerta, fatos, Consultas(fontes, agora), modelo, comeco + TEMPO_LIMITE_S, MAX_CONSULTAS)
+    aviso = _avisar_gasto(memoria.somar_gasto(modelo.gasto))
+    texto = sem_email(slack.montar(alerta, fatos, agora, investigacao, aviso))
     enviar(texto)
-    memoria.guardar(alerta, mensagem.id, fatos, texto, agora, round(time.monotonic() - comeco))
+    duracao_s = round(time.monotonic() - comeco)
+    memoria.guardar(alerta, mensagem.id, fatos, texto, agora, duracao_s, investigacao, modelo)
     # Só no fim: se algo falhar antes, a mensagem volta para a fila.
     fila.apagar(mensagem)
-    log.info("%s: fatos enviados", alerta.nome)
+    log.info("%s: %s enviado", alerta.nome, "diagnóstico" if investigacao.diagnostico else "fatos")
+
+
+def _avisar_gasto(total):
+    if total is None or total < AVISO_USD:
+        return ""
+    gasto = f"{total:.2f}".replace(".", ",")
+    return f"A IA já gastou US$ {gasto}. O aviso começa em US$ {AVISO_USD}."
+
+
+def _modelo():
+    chave = os.getenv("OPENAI_API_KEY")
+    if not chave:
+        return SemModelo("a chave da OpenAI não está cadastrada")
+    try:
+        lidos = json.loads(os.getenv("OPENAI_PRECOS", PRECOS))
+        precos = {tipo: Decimal(str(lidos[tipo])) for tipo in json.loads(PRECOS)}
+    except (ValueError, KeyError, TypeError, InvalidOperation):
+        # Sem preço não há como saber o gasto.
+        return SemModelo("a variável OPENAI_PRECOS está errada")
+    return Modelo(
+        os.getenv("OPENAI_URL", "https://api.openai.com/v1"),
+        chave,
+        os.getenv("OPENAI_MODEL", "gpt-6-luna"),
+        precos,
+        os.getenv("OPENAI_ESFORCO", "medium"),
+    )
 
 
 def main():
@@ -52,13 +106,14 @@ def main():
     regiao = os.getenv("AWS_REGION", "us-east-1")
     processar(
         Fila(boto3.client("sqs", region_name=regiao), os.environ["AWS_SQS_URL"]),
-        Memoria(boto3.resource("dynamodb", region_name=regiao).Table(os.environ["AWS_DYNAMODB_TABLE"])),
+        Memoria(boto3.resource("dynamodb", region_name=regiao, config=TABELA).Table(os.environ["AWS_DYNAMODB_TABLE"])),
         Fontes(
             os.environ["THANOS_URL"],
             os.environ["LOKI_URL"],
             os.getenv("KUBERNETES_URL", "https://kubernetes.default.svc"),
         ),
         partial(slack.enviar, os.environ["SLACK_WEBHOOK_URL"]),
+        _modelo(),
     )
 
 

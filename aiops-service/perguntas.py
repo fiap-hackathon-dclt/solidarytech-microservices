@@ -81,21 +81,26 @@ def _medida(trafego, erros, p95):
 
 
 def _logs(fontes, desde, ate):
-    linhas = fontes.erros_nos_logs(desde, ate)
-    vezes, exemplos = Counter(), {}
-    for servico, linha in linhas:
-        texto = linha[:300]
-        # Id, IP e horário mudam a cada linha: sem trocá-los, nada se repetiria.
-        chave = (servico, re.sub(r"[\w-]*\d[\w-]*", "#", texto))
-        vezes[chave] += 1
-        exemplos.setdefault(chave, texto)
+    linhas = fontes.logs(desde, ate)
     return {
         "total": len(linhas),
         "cortado": len(linhas) >= LIMITE_DE_LINHAS,
-        "grupos": [
-            {"servico": chave[0], "vezes": n, "texto": exemplos[chave]} for chave, n in vezes.most_common(5)
-        ],
+        "grupos": [{k: g[k] for k in ("servico", "vezes", "texto")} for g in agrupar(linhas, 5)],
     }
+
+
+def agrupar(linhas, quantos):
+    grupos = {}
+    for servico, linha, quando in linhas:
+        texto = linha[:300]
+        # Id, IP e horário mudam a cada linha: sem trocá-los, nada se repetiria.
+        chave = (servico, re.sub(r"[\w-]*\d[\w-]*", "#", texto))
+        grupo = grupos.setdefault(
+            chave, {"servico": servico, "vezes": 0, "texto": texto, "primeira": quando, "ultima": quando}
+        )
+        grupo["vezes"] += 1
+        grupo["primeira"], grupo["ultima"] = min(grupo["primeira"], quando), max(grupo["ultima"], quando)
+    return sorted(grupos.values(), key=lambda g: -g["vezes"])[:quantos]
 
 
 def _deployments(fontes, desde):
