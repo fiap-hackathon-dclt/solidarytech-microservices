@@ -24,6 +24,10 @@ try:
     # A fábrica fica no pool: passada a cada cursor, ela desfaz a instrumentação e o span do banco some.
     pool = SimpleConnectionPool(1, 10, dsn=DATABASE_URL, cursor_factory=RealDictCursor)
     log.info("Pool de conexões com o PostgreSQL (ngo-service) inicializado.")
+except psycopg2.ProgrammingError:
+    # O texto deste erro pode trazer a senha.
+    log.critical("Erro ao conectar ao PostgreSQL: DATABASE_URL inválida.")
+    sys.exit(1)
 except psycopg2.Error as e:
     log.critical(f"Erro ao conectar ao PostgreSQL: {e}")
     sys.exit(1)
