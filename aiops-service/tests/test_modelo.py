@@ -1,5 +1,7 @@
 import io
 import json
+import threading
+import time
 from contextlib import nullcontext
 from decimal import Decimal
 from http.client import IncompleteRead
@@ -125,6 +127,18 @@ def test_uso_incompleto_nao_joga_a_resposta_fora(modelo, caplog, uso):
 
     assert pedir(m) == [{"type": "message"}]
     assert m.gasto > 0 if uso else "não contado" in caplog.text
+
+
+def test_o_prazo_vale_para_o_pedido_inteiro(modelo, monkeypatch):
+    # O urlopen conta o tempo por endereço: com dois mudos, ele levaria o dobro.
+    m = modelo()
+    monkeypatch.setattr(modulo, "urlopen", lambda *args, **kwargs: threading.Event().wait(2))
+    comeco = time.monotonic()
+
+    with pytest.raises(SemTempo):
+        m.pedir("", [], [], "required", 0.1)
+
+    assert time.monotonic() - comeco < 1
 
 
 def test_tempo_esgotado_se_distingue_de_recusa(modelo):

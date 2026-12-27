@@ -155,7 +155,7 @@ def test_ia_fora_manda_os_fatos_e_diz_por_que(fila, memoria, fontes, slack):
 
 def test_email_nao_chega_ao_slack_nem_a_tabela(fila, memoria, fontes, slack, tabela):
     fontes.linhas = [("volunteer-service", "falhou para maria@exemplo.org")]
-    logs = pedir("buscar_logs", servico="volunteer-service", inicio_min=5, contem="", so_erros=True)
+    logs = pedir("buscar_logs", servico="volunteer-service", inicio_min=5, fim_min=0, contem="", so_erros=True)
     modelo = ModeloFalso([logs], entregar(hipotese="O e-mail maria@exemplo.org é inválido."))
 
     processar(fila, memoria, fontes, slack, modelo)
@@ -201,6 +201,15 @@ def test_preco_errado_nao_segura_os_fatos(fila, memoria, fontes, slack, monkeypa
     processar(fila, memoria, fontes, slack, _modelo())
 
     assert "OPENAI_PRECOS" in slack.call_args.args[0]
+
+
+def test_com_a_chave_o_modelo_nasce_com_os_precos(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-teste")
+
+    modelo = _modelo()
+
+    assert modelo.nome == "gpt-6-luna"
+    assert modelo._precos["saida"] == Decimal("0.5")
 
 
 def test_limite_errado_vira_o_padrao(monkeypatch, caplog):
@@ -256,5 +265,5 @@ def test_no_pior_caso_o_aviso_sai_antes_do_fim_do_job(fila, memoria, fontes, sla
     processar(fila, memoria, fontes, slack, modelo)
 
     slack.assert_called_once()
-    # O resto do Job: 20 s esperando a fila, 40 s de tabela e 10 s de Slack.
-    assert relogio.agora - comeco + 70 <= 480 - 90
+    # O resto do Job: 20 s esperando a fila, 40 s de tabela e 36 s de Slack, com as três tentativas.
+    assert relogio.agora - comeco + 96 <= 480 - 60

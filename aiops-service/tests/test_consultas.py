@@ -61,16 +61,32 @@ def test_erro_do_thanos_volta_para_a_ia_corrigir(fontes):
 def test_logs_filtram_a_palavra_e_agrupam(fontes):
     fontes.linhas = [("ngo-service", f"conexão recusada {n}") for n in range(3)] + [("ngo-service", "outra coisa")]
 
-    _, texto, _ = fazer(fontes, "buscar_logs", servico="ngo-service", inicio_min=30, contem="RECUSADA", so_erros=True)
+    _, texto, _ = fazer(fontes, "buscar_logs", servico="ngo-service", inicio_min=30, fim_min=0, contem="RECUSADA", so_erros=True)
 
     assert texto.splitlines()[0] == "3 de 4 linhas lidas"
     assert "3x" in texto and "outra coisa" not in texto
-    assert fontes.pedidos == [("ngo-service", True, timedelta(minutes=30))]
+    assert fontes.pedidos == [("ngo-service", True, timedelta(minutes=30), timedelta(0))]
+
+
+def test_logs_alcancam_o_comeco_do_incidente(fontes):
+    fazer(fontes, "buscar_logs", servico="ngo-service", inicio_min=60, fim_min=45, contem="", so_erros=True)
+
+    assert fontes.pedidos == [("ngo-service", True, timedelta(minutes=60), timedelta(minutes=45))]
+
+
+@pytest.mark.parametrize(("inicio", "fim"), [(30, 30), (10, 40), (5000, 4000)])
+def test_periodo_vazio_volta_explicado(fontes, inicio, fim):
+    pedido = {"servico": "ngo-service", "inicio_min": inicio, "fim_min": fim, "contem": "", "so_erros": True}
+
+    _, texto, falha = fazer(fontes, "buscar_logs", **pedido)
+
+    assert texto == "" and "inicio_min precisa ser maior" in falha
+    assert fontes.pedidos == []
 
 
 @pytest.mark.parametrize("servico", ["argocd", 'x"} or {a="b'])
 def test_logs_so_dos_nossos_servicos(fontes, servico):
-    _, texto, falha = fazer(fontes, "buscar_logs", servico=servico, inicio_min=5, contem="", so_erros=False)
+    _, texto, falha = fazer(fontes, "buscar_logs", servico=servico, inicio_min=5, fim_min=0, contem="", so_erros=False)
 
     assert texto == "" and "não existe" in falha
     assert fontes.pedidos == []
@@ -132,7 +148,8 @@ def test_id_do_container_nao_ocupa_espaco(fontes):
         '{__name__=~".+"}',
         'count({job="apiserver"})',
         'up or {job=~".+"}',
-        'topk(5, count by (pod) ({pod!=""}))',
+        'topk(5, count by (pod) ({pod!=""}))', '1 == bool {job=~".+"}', 'up atan2 {job=~".+"}',
+     'up * on (pod) group_left {job=~".+"}', 'up / on (pod) group_right {job=~".+"}', '{__name__!="up"}',
         '{namespace!="solidarytech"}',
         '{namespace!~"solidarytech"}',
         '{namespace=~"solidarytech|.+"}',
@@ -154,6 +171,8 @@ def test_consulta_a_tudo_nao_chega_ao_thanos(fontes, consulta):
         'm {http_route="/ngos/{id}"}',
         'count by (__name__) ({namespace="solidarytech"})',
         '{__name__=~"solidarytech_.*"}',
+        '{__name__="up"}',
+        '1 == bool up{job="x"}',
     ],
 )
 def test_consulta_com_alvo_passa(fontes, consulta):
@@ -163,6 +182,8 @@ def test_consulta_com_alvo_passa(fontes, consulta):
 def test_data_impossivel_num_log_nao_esconde_a_linha(fontes):
     fontes.linhas = [("donation-service", "data 2026-02-30T10:00:00Z inválida")]
 
-    _, texto, falha = fazer(fontes, "buscar_logs", servico="donation-service", inicio_min=5, contem="", so_erros=True)
+    pedido = {"servico": "donation-service", "inicio_min": 5, "fim_min": 0, "contem": "", "so_erros": True}
+
+    _, texto, falha = fazer(fontes, "buscar_logs", **pedido)
 
     assert falha == "" and "2026-02-30T10:00:00Z" in texto

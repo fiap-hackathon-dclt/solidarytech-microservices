@@ -1,3 +1,6 @@
+import threading
+import time
+from contextlib import nullcontext
 from datetime import timedelta
 from urllib.error import HTTPError, URLError
 
@@ -9,6 +12,13 @@ from conftest import AGORA
 from fontes import FonteFora
 
 WEBHOOK = "https://hooks.exemplo/segredo"
+
+
+@pytest.fixture(autouse=True)
+def esperas(monkeypatch):
+    feitas = []
+    monkeypatch.setattr(slack.time, "sleep", feitas.append)
+    return feitas
 
 
 def montar(alerta, fontes):
@@ -87,3 +97,55 @@ def test_recusa_do_slack_nao_mostra_o_endereco(monkeypatch, erro):
 
     assert "segredo" not in str(recusa.value)
     assert recusa.value.__context__ is None
+
+
+def responder(monkeypatch, *respostas):
+    fila, pedidos = list(respostas), []
+
+    def urlopen(pedido, timeout):
+        pedidos.append(pedido)
+        resposta = fila.pop(0)
+        if isinstance(resposta, Exception):
+            raise resposta
+        return nullcontext()
+
+    monkeypatch.setattr(slack, "urlopen", urlopen)
+    return pedidos
+
+
+@pytest.mark.parametrize("passageiro", [HTTPError(WEBHOOK, 429, "", {}, None), HTTPError(WEBHOOK, 503, "", {}, None), URLError("x")])
+def test_recusa_passageira_nao_joga_a_analise_fora(monkeypatch, esperas, passageiro):
+    pedidos = responder(monkeypatch, passageiro, None)
+
+    slack.enviar(WEBHOOK, "texto")
+
+    assert len(pedidos) == 2 and esperas == [2]
+
+
+def test_desiste_na_terceira(monkeypatch):
+    pedidos = responder(monkeypatch, *[HTTPError(WEBHOOK, 429, "", {}, None)] * 3)
+
+    with pytest.raises(slack.SlackRecusou, match="HTTP 429"):
+        slack.enviar(WEBHOOK, "texto")
+
+    assert len(pedidos) == 3
+
+
+def test_endereco_recusado_nao_insiste(monkeypatch):
+    pedidos = responder(monkeypatch, HTTPError(WEBHOOK, 404, "", {}, None))
+
+    with pytest.raises(slack.SlackRecusou, match="HTTP 404"):
+        slack.enviar(WEBHOOK, "texto")
+
+    assert len(pedidos) == 1
+
+
+def test_slack_mudo_nao_passa_do_prazo(monkeypatch):
+    monkeypatch.setattr(slack, "TEMPO_LIMITE", 0.05)
+    monkeypatch.setattr(slack, "urlopen", lambda *args, **kwargs: threading.Event().wait(2))
+    comeco = time.monotonic()
+
+    with pytest.raises(slack.SlackRecusou, match="TimeoutError"):
+        slack.enviar(WEBHOOK, "texto")
+
+    assert time.monotonic() - comeco < 1

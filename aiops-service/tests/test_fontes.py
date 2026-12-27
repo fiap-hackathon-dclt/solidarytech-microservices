@@ -3,6 +3,7 @@ import json
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
+from urllib.parse import unquote
 
 import pytest
 
@@ -64,3 +65,40 @@ def test_log_traz_a_linha_e_a_excecao(responder):
 def test_resposta_gigante_nao_enche_a_memoria(responder):
     with pytest.raises(FonteFora, match="10 MB"):
         responder("[" + " " * modulo.MAX_BYTES + "]").metricas("up", AGORA)
+
+
+VAZOU = "login recusado, password=Inventada123"
+UM_LOG = {"data": {"result": [{"stream": {"exception_message": VAZOU}, "values": [["0", VAZOU]]}]}}
+
+
+@pytest.mark.parametrize(
+    ("resposta", "consultar"),
+    [
+        (UM_LOG, lambda f: f.logs(AGORA, AGORA)),
+        ({"data": {"result": [{"metric": {"erro": VAZOU}, "values": []}]}}, lambda f: f.series("up", AGORA, AGORA, 60)),
+        ({"items": [{"message": VAZOU}]}, lambda f: f.cluster("/eventos")),
+    ],
+)
+def test_segredo_sai_antes_de_qualquer_uso(responder, resposta, consultar):
+    lido = str(consultar(responder(resposta)))
+
+    assert "[segredo]" in lido and "Inventada123" not in lido
+
+
+def test_segredo_sai_tambem_do_texto_do_erro(responder):
+    erro = HTTPError("http://thanos", 400, "", {}, io.BytesIO(json.dumps({"error": VAZOU}).encode()))
+
+    with pytest.raises(FonteFora, match=r"HTTP 400: .*\[segredo\]") as falha:
+        responder(erro).series("up", AGORA, AGORA, 60)
+
+    assert "Inventada123" not in str(falha.value)
+
+
+@pytest.mark.parametrize("servico", ["", "ngo-service"])
+def test_logs_so_do_nosso_namespace(monkeypatch, servico):
+    enderecos = []
+    monkeypatch.setattr(modulo, "_buscar", lambda url: enderecos.append(unquote(url)) or {"data": {"result": []}})
+
+    Fontes("http://thanos", "http://loki", "http://cluster").logs(AGORA, AGORA, servico)
+
+    assert 'service_namespace="solidarytech"' in enderecos[0]

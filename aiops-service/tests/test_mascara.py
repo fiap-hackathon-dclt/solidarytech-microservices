@@ -53,9 +53,10 @@ def test_mascarar_duas_vezes_nao_muda_nada():
     assert sem_segredo(uma) == uma
 
 
-def test_texto_enorme_nao_trava():
+@pytest.mark.parametrize(("pedaco", "vezes"), [("a", 1_000_000), (" ://", 1000), ("eyJ-", 20_000), ("token ", 40_000)])
+def test_texto_enorme_nao_trava(pedaco, vezes):
     comeco = time.monotonic()
 
-    sem_segredo("a" * 1_000_000 + " ://" * 1000)
+    sem_segredo(pedaco * vezes)
 
     assert time.monotonic() - comeco < 2

@@ -2,9 +2,12 @@ import json
 import logging
 import time
 from decimal import Decimal
+from functools import partial
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+from prazo import com_prazo
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +23,10 @@ class IaFora(Exception):
 
 class SemTempo(IaFora):
     pass
+
+
+class _Recusa(Exception):
+    """Leva o motivo e se vale a pena insistir."""
 
 
 class SemModelo:
@@ -64,16 +71,14 @@ class Modelo:
         return resposta["output"]
 
     def _enviar(self, corpo, prazo):
-        cabecalhos = {"Authorization": f"Bearer {self._chave}", "Content-Type": "application/json"}
         for tentativa in range(1, TENTATIVAS + 1):
             sobra = prazo - time.monotonic()
             if sobra <= 0:
                 break
             try:
-                with urlopen(Request(self._url, data=corpo, headers=cabecalhos), timeout=sobra) as resposta:
-                    return json.load(resposta)
-            except HTTPError as erro:
-                motivo, insistir = _explicar(erro)
+                return com_prazo(sobra, partial(self._chamar, corpo, sobra))
+            except _Recusa as recusa:
+                motivo, insistir = recusa.args
             except TimeoutError:
                 log.warning("OpenAI não respondeu: o pedido pode ter sido cobrado, e não entra no gasto")
                 break
@@ -85,6 +90,14 @@ class Modelo:
                 raise IaFora(motivo) from None
             time.sleep(min(2**tentativa, max(prazo - time.monotonic(), 0)))
         raise SemTempo("a OpenAI não respondeu a tempo")
+
+    def _chamar(self, corpo, sobra):
+        cabecalhos = {"Authorization": f"Bearer {self._chave}", "Content-Type": "application/json"}
+        try:
+            with urlopen(Request(self._url, data=corpo, headers=cabecalhos), timeout=sobra) as resposta:
+                return json.load(resposta)
+        except HTTPError as erro:
+            raise _Recusa(*_explicar(erro)) from None
 
     def _somar(self, uso):
         if not uso:

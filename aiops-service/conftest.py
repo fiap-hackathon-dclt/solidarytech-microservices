@@ -85,7 +85,7 @@ class FontesFalsas:
         return self._responder("thanos", por_consulta[consulta])
 
     def logs(self, desde, ate, servico="", so_erros=True):
-        self.pedidos.append((servico, so_erros, ate - desde))
+        self.pedidos.append((servico, so_erros, AGORA - desde, AGORA - ate))
         return self._responder("loki", [(s, texto, AGORA) for s, texto in self.linhas])
 
     def series(self, consulta, desde, ate, passo_s):

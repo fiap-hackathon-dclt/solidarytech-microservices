@@ -17,7 +17,11 @@ EM_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)")
 # Iguais em todas as séries, ou códigos longos que o pod já identifica.
 RUIDO = {"cluster", "tenant_id", "prometheus", "endpoint", "id", "uid", "metrics_path"}
 SELETOR = re.compile(r"(?<![\w:])([\w:]*)\s*\{([^}=~]*[=~][^}]*)\}")
-ALVO = re.compile(r"""\b(?:namespace|__name__)\s*=~?\s*["'`]solidarytech[\w:]*(?:\.[*+])?["'`]""")
+ALVO = re.compile(
+    r"""\b(?:(?:namespace|__name__)\s*=~?\s*["'`]solidarytech[\w:]*(?:\.[*+])?|__name__\s*=\s*["'`][\w:]+)["'`]"""
+)
+# Palavras do PromQL que vêm antes de um seletor e não são nome de métrica.
+PALAVRAS = {"", "or", "and", "unless", "atan2", "bool", "group_left", "group_right"}
 
 
 def ferramenta(nome, descricao, /, **campos):
@@ -35,7 +39,7 @@ def ferramenta(nome, descricao, /, **campos):
     }
 
 
-INICIO = {"type": "integer", "description": "Quantos minutos atrás o período começa. Vai até agora."}
+INICIO = {"type": "integer", "description": "Quantos minutos atrás o período começa."}
 
 FERRAMENTAS = [
     ferramenta(
@@ -43,13 +47,18 @@ FERRAMENTAS = [
         "Executa uma consulta PromQL no Thanos. Agregue com sum by ou topk: só as primeiras séries voltam. "
         'Escreva o nome da métrica. Sem ele, só com namespace="solidarytech".',
         consulta={"type": "string", "description": "A consulta em PromQL."},
-        inicio_min={**INICIO, "description": INICIO["description"] + " Use 0 para só o valor de agora."},
+        inicio_min={**INICIO, "description": INICIO["description"] + " Vai até agora. Use 0 para só o valor de agora."},
     ),
     ferramenta(
         "buscar_logs",
         "Lê os logs de um serviço, com as linhas repetidas agrupadas.",
         servico={"type": "string", "enum": list(SERVICOS)},
         inicio_min=INICIO,
+        fim_min={
+            "type": "integer",
+            "description": "Quantos minutos atrás ele termina. 0 é agora. Só voltam as linhas mais novas do período: "
+            "para ver o começo do incidente, termine logo depois dele.",
+        },
         contem={"type": "string", "description": "Só linhas com este texto. Vazio traz todas."},
         so_erros={"type": "boolean"},
     ),
@@ -88,12 +97,12 @@ class Consultas:
             log.exception("Resposta inesperada: %s", fonte)
             return fonte, "", "resposta inesperada"
 
-    def _desde(self, inicio_min, maximo=30 * UM_DIA):
-        return self._agora - timedelta(minutes=min(max(int(inicio_min), 0), maximo))
+    def _atras(self, minutos, maximo=30 * UM_DIA):
+        return self._agora - timedelta(minutes=min(max(int(minutos), 0), maximo))
 
     def _metricas(self, consulta, inicio_min):
         _exigir_alvo(consulta)
-        desde = self._desde(inicio_min)
+        desde = self._atras(inicio_min)
         periodo = (self._agora - desde).total_seconds()
         series = self._fontes.series(consulta, desde, self._agora, max(60, round(periodo / PONTOS)))
         if not series:
@@ -103,15 +112,18 @@ class Consultas:
             linhas.insert(0, f"[cortado: {MAX_SERIES} de {len(series)} séries. Agregue com sum by ou topk]")
         return "\n".join(linhas)
 
-    def _logs(self, servico, inicio_min, contem, so_erros):
+    def _logs(self, servico, inicio_min, fim_min, contem, so_erros):
         if servico not in SERVICOS:
             raise ValueError(f"serviço {servico} não existe")
+        desde, ate = self._atras(inicio_min, UM_DIA), self._atras(fim_min, UM_DIA)
+        if desde >= ate:
+            raise ValueError(f"inicio_min precisa ser maior que fim_min, e o mais antigo é {UM_DIA}")
         # A palavra é procurada aqui, e não na consulta: assim a IA não escreve nada no LogQL.
-        linhas = self._fontes.logs(self._desde(inicio_min, UM_DIA), self._agora, servico, so_erros)
+        linhas = self._fontes.logs(desde, ate, servico, so_erros)
         achadas = [(s, texto, quando) for s, texto, quando in linhas if contem.casefold() in texto.casefold()]
         aviso = f"{len(achadas)} de {len(linhas)} linhas lidas"
         if len(linhas) >= LIMITE_DE_LINHAS:
-            aviso += f" [cortado: só as {LIMITE_DE_LINHAS} mais novas. Diminua o período]"
+            aviso += f" [cortado: só as {LIMITE_DE_LINHAS} mais novas do período. Para ver antes, aumente fim_min]"
         return "\n".join(
             [aviso]
             + [
@@ -149,7 +161,7 @@ def _convertido(achado):
 def _exigir_alvo(consulta):
     # Sem o nome da métrica, o Thanos abriria todas as séries do cluster, no meio de um incidente.
     for metrica, filtros in SELETOR.findall(consulta):
-        if metrica.lower() in ("", "or", "and", "unless") and not ALVO.search(filtros):
+        if metrica.lower() in PALAVRAS and not ALVO.search(filtros):
             raise ValueError('escreva o nome da métrica, ou filtre por namespace="solidarytech"')
 
 

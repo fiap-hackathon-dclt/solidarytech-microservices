@@ -1,11 +1,19 @@
 import json
+import logging
+import time
 from datetime import datetime
-from http.client import HTTPException
+from functools import partial
+from http.client import HTTPException, InvalidURL
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from memoria import BRASILIA
+from prazo import com_prazo
 
+log = logging.getLogger(__name__)
+
+TENTATIVAS = 3
+TEMPO_LIMITE = 10
 CONFIANCA = {"alta": "alta", "media": "média", "baixa": "baixa"}
 
 
@@ -15,16 +23,34 @@ class SlackRecusou(Exception):
 
 def enviar(url, texto):
     corpo = json.dumps({"text": texto}).encode()
-    try:
-        pedido = Request(url, data=corpo, headers={"Content-Type": "application/json"})
-        with urlopen(pedido, timeout=10):
+    for tentativa in range(1, TENTATIVAS + 1):
+        motivo, insistir = _tentar(url, corpo)
+        if not motivo:
             return
-    except HTTPError as erro:
-        motivo = f"HTTP {erro.code}"
-    except (OSError, ValueError, HTTPException) as erro:
-        motivo = type(erro).__name__
-    # Fora do except e sem o erro original: o endereço do webhook é segredo e não pode ir para o log.
+        log.warning("Slack, tentativa %s: %s", tentativa, motivo)
+        if not insistir or tentativa == TENTATIVAS:
+            break
+        # Esperar aqui custa segundos; devolver o alerta à fila refaz e cobra a análise inteira.
+        time.sleep(2**tentativa)
     raise SlackRecusou(motivo)
+
+
+def _tentar(url, corpo):
+    # Só o motivo sai daqui: o endereço do webhook é segredo, e o erro original o levaria para o log.
+    try:
+        com_prazo(TEMPO_LIMITE, partial(_postar, url, corpo))
+        return "", False
+    except HTTPError as erro:
+        return f"HTTP {erro.code}", erro.code == 429 or erro.code >= 500
+    except (ValueError, InvalidURL) as erro:
+        return type(erro).__name__, False
+    except (OSError, HTTPException) as erro:
+        return type(erro).__name__, True
+
+
+def _postar(url, corpo):
+    with urlopen(Request(url, data=corpo, headers={"Content-Type": "application/json"}), timeout=TEMPO_LIMITE):
+        pass
 
 
 def montar(alerta, fatos, agora, investigacao=None, aviso=""):
