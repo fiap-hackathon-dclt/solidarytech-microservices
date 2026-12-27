@@ -21,7 +21,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Sem cd por enquanto: ele grava a tag num arquivo do gitops que ainda não existe.
   ci:
     uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/python-ci.yml@v2.1.0
     with:
@@ -29,5 +28,18 @@ jobs:
       ecr-repository: solidarytech/aiops-service
       publish: true
       no-cache-stages: runtime
+    secrets:
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+
+  # Só com a imagem publicada, e só no push na main. Sem environment: a trust da
+  # role de CI aceita só a sub da main.
+  cd:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: fiap-hackathon-dclt/reusable-workflows/.github/workflows/cd.yml@v3.0.0
+    with:
+      service-name: aiops-service
+      image-repository: ${{ vars.ECR_REGISTRY }}/solidarytech/aiops-service
+      image-tag: ${{ github.sha }}
     secrets:
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}

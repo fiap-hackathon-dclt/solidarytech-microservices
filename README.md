@@ -18,7 +18,7 @@ O **`donation-service` é o caminho crítico** da plataforma: é onde estão os 
 
 O **`analytics-service` fica fora do caminho crítico**: lê os eventos depois que a doação já foi gravada e respondida. Se ele parar, as doações continuam, e os eventos esperam na fila. As decisões que o desenharam estão nas [ADRs 0009 a 0017](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes).
 
-O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e por enquanto só reúne fatos, sem IA. As decisões estão nas [ADRs 0098 a 0102](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). Ele ainda não roda no cluster: a esteira só publica a imagem, e ele fica fora do `docker compose`.
+O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e por enquanto só reúne fatos, sem IA. As decisões estão nas [ADRs 0098 a 0102](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). No cluster, o KEDA cria um pod por alerta ([`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops)); sem alerta, não há pod. Ele fica fora do `docker compose`.
 
 ## API
 
