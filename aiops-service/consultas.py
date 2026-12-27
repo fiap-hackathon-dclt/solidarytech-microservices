@@ -1,0 +1,227 @@
+import json
+import logging
+import re
+from datetime import UTC, datetime, timedelta
+
+from fontes import LIMITE_DE_LINHAS, FonteFora
+from memoria import BRASILIA
+from perguntas import SERVICOS, agrupar
+
+log = logging.getLogger(__name__)
+
+MAX_LETRAS = 4000
+MAX_SERIES = 20
+PONTOS = 12
+UM_DIA = 24 * 60
+EM_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)")
+# Iguais em todas as séries, ou códigos longos que o pod já identifica.
+RUIDO = {"cluster", "tenant_id", "prometheus", "endpoint", "id", "uid", "metrics_path"}
+SELETOR = re.compile(r"(?<![\w:])([\w:]*)\s*\{([^}=~]*[=~][^}]*)\}")
+ALVO = re.compile(r"""\b(?:namespace|__name__)\s*=~?\s*["'`]solidarytech[\w:]*(?:\.[*+])?["'`]""")
+
+
+def ferramenta(nome, descricao, /, **campos):
+    return {
+        "type": "function",
+        "name": nome,
+        "description": descricao,
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": campos,
+            "required": list(campos),
+            "additionalProperties": False,
+        },
+    }
+
+
+INICIO = {"type": "integer", "description": "Quantos minutos atrás o período começa. Vai até agora."}
+
+FERRAMENTAS = [
+    ferramenta(
+        "consultar_metricas",
+        "Executa uma consulta PromQL no Thanos. Agregue com sum by ou topk: só as primeiras séries voltam. "
+        'Escreva o nome da métrica. Sem ele, só com namespace="solidarytech".',
+        consulta={"type": "string", "description": "A consulta em PromQL."},
+        inicio_min={**INICIO, "description": INICIO["description"] + " Use 0 para só o valor de agora."},
+    ),
+    ferramenta(
+        "buscar_logs",
+        "Lê os logs de um serviço, com as linhas repetidas agrupadas.",
+        servico={"type": "string", "enum": list(SERVICOS)},
+        inicio_min=INICIO,
+        contem={"type": "string", "description": "Só linhas com este texto. Vazio traz todas."},
+        so_erros={"type": "boolean"},
+    ),
+    ferramenta(
+        "ver_cluster",
+        "Lista o estado dos deployments, dos pods ou os eventos do namespace dos serviços.",
+        tipo={"type": "string", "enum": ["deployments", "pods", "eventos"]},
+        nome={"type": "string", "description": "Começo do nome do objeto. Vazio traz todos."},
+    ),
+]
+
+
+class Consultas:
+    def __init__(self, fontes, agora):
+        self._fontes = fontes
+        self._agora = agora
+        # Só o que está aqui pode ser chamado, seja qual for o nome que a IA mandar.
+        self._permitidas = {
+            "consultar_metricas": ("Thanos", self._metricas),
+            "buscar_logs": ("Loki", self._logs),
+            "ver_cluster": ("cluster", self._cluster),
+        }
+
+    def fazer(self, nome, argumentos):
+        """Devolve a fonte, o texto para a IA e a falha, se houve."""
+        if nome not in self._permitidas:
+            return "nenhuma", "", f"a consulta {nome} não existe"
+        fonte, consultar = self._permitidas[nome]
+        try:
+            return fonte, _cortar(em_brasilia(consultar(**json.loads(argumentos)))), ""
+        except FonteFora as erro:
+            return fonte, "", str(erro)
+        except (TypeError, ValueError) as erro:
+            return fonte, "", f"pedido inválido: {erro}"[:300]
+        except Exception:
+            log.exception("Resposta inesperada: %s", fonte)
+            return fonte, "", "resposta inesperada"
+
+    def _desde(self, inicio_min, maximo=30 * UM_DIA):
+        return self._agora - timedelta(minutes=min(max(int(inicio_min), 0), maximo))
+
+    def _metricas(self, consulta, inicio_min):
+        _exigir_alvo(consulta)
+        desde = self._desde(inicio_min)
+        periodo = (self._agora - desde).total_seconds()
+        series = self._fontes.series(consulta, desde, self._agora, max(60, round(periodo / PONTOS)))
+        if not series:
+            return "Nenhuma série. Confira o nome e os rótulos: pode não existir, ou não ter dado no período."
+        linhas = [f"{_rotulos(metrica)} {_pontos(valores)}" for metrica, valores in series[:MAX_SERIES]]
+        if len(series) > MAX_SERIES:
+            linhas.insert(0, f"[cortado: {MAX_SERIES} de {len(series)} séries. Agregue com sum by ou topk]")
+        return "\n".join(linhas)
+
+    def _logs(self, servico, inicio_min, contem, so_erros):
+        if servico not in SERVICOS:
+            raise ValueError(f"serviço {servico} não existe")
+        # A palavra é procurada aqui, e não na consulta: assim a IA não escreve nada no LogQL.
+        linhas = self._fontes.logs(self._desde(inicio_min, UM_DIA), self._agora, servico, so_erros)
+        achadas = [(s, texto, quando) for s, texto, quando in linhas if contem.casefold() in texto.casefold()]
+        aviso = f"{len(achadas)} de {len(linhas)} linhas lidas"
+        if len(linhas) >= LIMITE_DE_LINHAS:
+            aviso += f" [cortado: só as {LIMITE_DE_LINHAS} mais novas. Diminua o período]"
+        return "\n".join(
+            [aviso]
+            + [
+                f"{g['vezes']}x {_hora(g['primeira'])} a {_hora(g['ultima'])}: {g['texto']}"
+                for g in agrupar(achadas, 10)
+            ]
+        )
+
+    def _cluster(self, tipo, nome):
+        caminho, resumir = {
+            "deployments": ("/apis/apps/v1/namespaces/solidarytech/deployments", _deployment),
+            "pods": ("/api/v1/namespaces/solidarytech/pods", _pod),
+            "eventos": ("/api/v1/namespaces/solidarytech/events", _evento),
+        }[tipo]
+        achados = [resumir(item) for item in self._fontes.cluster(caminho)]
+        achados = [a for a in achados if a["nome"].startswith(nome)]
+        if tipo == "eventos":
+            achados.sort(key=lambda evento: evento["quando"], reverse=True)
+        return "\n".join(json.dumps(a, ensure_ascii=False) for a in achados) or "Nada encontrado."
+
+
+def em_brasilia(texto):
+    # O Kubernetes fala em UTC: misturado com as métricas, trocaria a ordem dos fatos.
+    return EM_UTC.sub(_convertido, texto)
+
+
+def _convertido(achado):
+    try:
+        return f"{datetime.fromisoformat(achado[0]).astimezone(BRASILIA):%d/%m %Hh%M:%S}"
+    except ValueError:
+        # Um log pode citar uma data que não existe, e ela pode ser a pista.
+        return achado[0]
+
+
+def _exigir_alvo(consulta):
+    # Sem o nome da métrica, o Thanos abriria todas as séries do cluster, no meio de um incidente.
+    for metrica, filtros in SELETOR.findall(consulta):
+        if metrica.lower() in ("", "or", "and", "unless") and not ALVO.search(filtros):
+            raise ValueError('escreva o nome da métrica, ou filtre por namespace="solidarytech"')
+
+
+def _cortar(texto):
+    if len(texto) <= MAX_LETRAS:
+        return texto
+    return texto[:MAX_LETRAS] + f"\n[cortado: {MAX_LETRAS} de {len(texto)} letras. Peça algo mais específico]"
+
+
+def _rotulos(metrica):
+    # Com id, a série vem do container, e o name dela é só um código.
+    fora = RUIDO | {"__name__"} | ({"name"} if "id" in metrica else set())
+    rotulos = ", ".join(f'{k}="{v}"' for k, v in sorted(metrica.items()) if k not in fora)
+    return f"{metrica.get('__name__', '')}{{{rotulos}}}"
+
+
+def _pontos(valores):
+    return " ".join(f"{_hora(datetime.fromtimestamp(t, UTC))}={float(v):.4g}" for t, v in valores)
+
+
+def _hora(momento):
+    return momento.astimezone(BRASILIA).strftime("%d/%m %Hh%M")
+
+
+# Só os campos listados saem: o objeto inteiro traria as variáveis de ambiente.
+def _deployment(item):
+    container = item["spec"]["template"]["spec"]["containers"][0]
+    return {
+        "nome": item["metadata"]["name"],
+        "criado": item["metadata"].get("creationTimestamp"),
+        "imagem": container["image"].rpartition("/")[2],
+        "esperados": item["spec"].get("replicas"),
+        "prontos": item["status"].get("readyReplicas", 0),
+        "recursos": container.get("resources", {}),
+        "condicoes": [
+            f"{c['type']}={c['status']} {c.get('reason', '')} desde {c.get('lastUpdateTime', '?')}"
+            for c in item["status"].get("conditions", [])
+        ],
+    }
+
+
+def _pod(item):
+    estado = item["status"]
+    return {
+        "nome": item["metadata"]["name"],
+        "no": item["spec"].get("nodeName"),
+        "fase": estado.get("phase"),
+        "inicio": estado.get("startTime"),
+        "containers": [
+            {
+                "nome": c["name"],
+                "pronto": c.get("ready"),
+                "reinicios": c.get("restartCount", 0),
+                "estado": c.get("state", {}),
+                "fim_anterior": c.get("lastState", {}).get("terminated"),
+            }
+            for c in estado.get("containerStatuses", [])
+        ],
+        "problemas": [
+            f"{c['type']}={c['status']} {c.get('message', '')}"
+            for c in estado.get("conditions", [])
+            if c["status"] != "True" and c["type"] in ("Ready", "PodScheduled", "Initialized", "ContainersReady")
+        ],
+    }
+
+
+def _evento(item):
+    return {
+        "quando": item.get("lastTimestamp") or item.get("eventTime") or item["metadata"]["creationTimestamp"],
+        "nome": item["involvedObject"]["name"],
+        "tipo": item.get("type"),
+        "motivo": item.get("reason"),
+        "vezes": item.get("count") or 1,
+        "texto": item.get("message", "")[:300],
+    }

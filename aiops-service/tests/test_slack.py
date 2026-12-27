@@ -22,7 +22,7 @@ def test_mensagem_com_tudo_normal(alerta, fontes):
     assert "*Vizinhos normais:* ngo, volunteer, analytics" in texto
     assert "*Logs:* nenhum erro na última hora" in texto
     assert "nenhum deploy na última hora, nenhum reinício" in texto
-    assert texto.endswith("_São fatos, sem hipótese. O diagnóstico é do analista._")
+    assert texto.endswith("_Quem confirma o diagnóstico é o analista._")
 
 
 def test_vizinho_com_erro_sai_da_lista_de_normais(alerta, fontes):
@@ -52,7 +52,7 @@ def test_fonte_fora_aparece_no_que_nao_consegui_ver(alerta, fontes):
 
 
 def test_log_nao_consegue_chamar_o_canal(alerta, fontes):
-    fontes.logs = [("ngo-service", "falhou <!channel>\nna linha 2")]
+    fontes.linhas = [("ngo-service", "falhou <!channel>\nna linha 2")]
 
     texto = montar(alerta, fontes)
 
@@ -63,6 +63,14 @@ def test_log_nao_consegue_chamar_o_canal(alerta, fontes):
 def test_alerta_de_ontem_mostra_o_dia(alerta):
     assert " de " in slack._desde(AGORA - timedelta(days=1), AGORA)
     assert " de " not in slack._desde(AGORA, AGORA)
+
+
+def test_endereco_quebrado_nao_aparece_no_erro():
+    with pytest.raises(slack.SlackRecusou) as recusa:
+        slack.enviar("https://hooks.exemplo/seg redo", "texto")
+
+    assert "redo" not in str(recusa.value)
+    assert recusa.value.__context__ is None
 
 
 @pytest.mark.parametrize(

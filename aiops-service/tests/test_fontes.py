@@ -1,6 +1,7 @@
 import io
 import json
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -52,9 +53,14 @@ def test_metricas_por_servico_sem_os_valores_que_nao_sao_numero(responder):
 def test_log_traz_a_linha_e_a_excecao(responder):
     grupo = {
         "stream": {"service_name": "analytics-service", "exception_message": "acesso negado"},
-        "values": [["1", "erro ao ler os totais"]],
+        "values": [["1000000000", "erro ao ler os totais"]],
     }
 
-    linhas = responder({"data": {"result": [grupo]}}).erros_nos_logs(AGORA, AGORA)
+    linhas = responder({"data": {"result": [grupo]}}).logs(AGORA, AGORA)
 
-    assert linhas == [("analytics-service", "erro ao ler os totais: acesso negado")]
+    assert linhas == [("analytics-service", "erro ao ler os totais: acesso negado", datetime.fromtimestamp(1, UTC))]
+
+
+def test_resposta_gigante_nao_enche_a_memoria(responder):
+    with pytest.raises(FonteFora, match="10 MB"):
+        responder("[" + " " * modulo.MAX_BYTES + "]").metricas("up", AGORA)

@@ -12,13 +12,36 @@ O código de partida é o fornecido pelo curso em [`dougls/hackathon-DCLT`](http
 | [`donation-service`](donation-service/) | Go | PostgreSQL · SQS | `8082` | Processamento das doações e publicação de eventos na fila |
 | [`volunteer-service`](volunteer-service/) | Python · Flask | DynamoDB | `8083` | Cadastro de voluntários por ONG |
 | [`analytics-service`](analytics-service/) | Go | SQS · DynamoDB | `8084` | Consome a fila de doações e soma a arrecadação por ONG, causa e dia |
-| [`aiops-service`](aiops-service/) | Python | SQS · DynamoDB | nenhuma | Recebe um alerta grave, consulta métricas, logs e cluster, e manda os fatos no Slack |
+| [`aiops-service`](aiops-service/) | Python | SQS · DynamoDB | nenhuma | Recebe um alerta grave, reúne os fatos, investiga com IA e manda no Slack a hipótese com as evidências |
 
 O **`donation-service` é o caminho crítico** da plataforma: é onde estão os SLOs, o error budget e o RPO do plano de continuidade, e é ele que recebe prioridade em toda decisão de arquitetura.
 
 O **`analytics-service` fica fora do caminho crítico**: lê os eventos depois que a doação já foi gravada e respondida. Se ele parar, as doações continuam, e os eventos esperam na fila. As decisões que o desenharam estão nas [ADRs 0009 a 0017](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes).
 
-O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e por enquanto só reúne fatos, sem IA. As decisões estão nas [ADRs 0098 a 0102](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). No cluster, o KEDA cria um pod por alerta ([`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops)); sem alerta, não há pod. Ele fica fora do `docker compose`.
+O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e não decide nada. As decisões estão nas [ADRs 0098 a 0103](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). No cluster, o KEDA cria um pod por alerta ([`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops)); sem alerta, não há pod. Ele fica fora do `docker compose`.
+
+### Como o `aiops-service` investiga
+
+```
+alerta → fatos, pelo código → a IA pede consultas, e o código as faz → 1 mensagem no Slack
+```
+
+A IA não acessa nada: ela pede, e o código decide se faz. São três consultas, todas de leitura:
+
+| Consulta | O que a IA escolhe | O que o código garante |
+|---|---|---|
+| Métricas, no Thanos | A consulta PromQL inteira | Tem de citar o nome da métrica, ou o namespace `solidarytech`. Voltam até 20 séries |
+| Logs, no Loki | Serviço, período, palavra e só erros ou tudo | Só os nossos quatro serviços, até 1 dia e 1.000 linhas |
+| Cluster | Deployments, pods ou eventos | Só o namespace `solidarytech`, e só os campos listados: variável de ambiente nunca sai |
+
+Os limites de cada análise ([ADR 0103](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0103-os-guardrails-da-ia-ficam-no-codigo.md)):
+
+- **15 consultas e 5 min.** O último minuto fica guardado para a conclusão
+- **4.000 letras por resposta,** com aviso à IA quando algo é cortado
+- **Senha, token e chave,** nos formatos conhecidos, viram `[segredo]` antes de chegar à IA. **E-mail** vira `[e-mail]` antes do Slack e da tabela
+- **A partir de US$ 4 gastos,** cada mensagem traz um aviso. O total fica na tabela `SolidaryTechAIOps`
+
+Se a IA falhar, faltar a chave ou estourar o tempo, a mensagem sai só com os fatos e diz o motivo.
 
 ## API
 
@@ -112,3 +135,7 @@ Para as tabelas: `dynamodb scan --table-name SolidaryTechVolunteers --endpoint-u
 | `analytics-service` | `AWS_REGION`, `AWS_SQS_URL`, `AWS_DYNAMODB_TABLE`, `NGO_SERVICE_URL` | sim; sem qualquer uma, o serviço não sobe e diz qual falta |
 | `aiops-service` | `AWS_SQS_URL`, `AWS_DYNAMODB_TABLE`, `SLACK_WEBHOOK_URL`, `THANOS_URL`, `LOKI_URL` | sim; sem qualquer uma, o serviço não sobe e diz qual falta |
 | `aiops-service` | `AWS_REGION`, `KUBERNETES_URL` | não; padrões `us-east-1` e o endereço do cluster onde ele roda |
+| `aiops-service` | `OPENAI_API_KEY` | não; sem ela, a mensagem sai só com os fatos |
+| `aiops-service` | `OPENAI_MODEL`, `OPENAI_ESFORCO`, `OPENAI_URL` | não; padrões `gpt-6-luna`, `medium` e `https://api.openai.com/v1` |
+| `aiops-service` | `OPENAI_PRECOS` | não; padrão com os preços do `gpt-6-luna`, em US$ por milhão de tokens. Muda junto com o modelo: errado, a IA fica desligada |
+| `aiops-service` | `IA_MAX_CONSULTAS`, `IA_TEMPO_LIMITE_S`, `IA_AVISO_USD` | não; padrões `15`, `300` e `4`. O tempo tem de ficar bem abaixo dos 480 s em que o Job é encerrado |

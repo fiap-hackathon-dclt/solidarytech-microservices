@@ -1,9 +1,12 @@
 import json
 from datetime import datetime
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from memoria import BRASILIA
+
+CONFIANCA = {"alta": "alta", "media": "média", "baixa": "baixa"}
 
 
 class SlackRecusou(Exception):
@@ -18,22 +21,40 @@ def enviar(url, texto):
             return
     except HTTPError as erro:
         motivo = f"HTTP {erro.code}"
-    except (OSError, ValueError) as erro:
+    except (OSError, ValueError, HTTPException) as erro:
         motivo = type(erro).__name__
     # Fora do except e sem o erro original: o endereço do webhook é segredo e não pode ir para o log.
     raise SlackRecusou(motivo)
 
 
-def montar(alerta, fatos, agora):
+def montar(alerta, fatos, agora, investigacao=None, aviso=""):
+    diagnostico = investigacao.diagnostico if investigacao else None
+    tipo = "Diagnóstico" if diagnostico else "Fatos"
     linhas = [
-        f"*Fatos: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
+        f"*{tipo}: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
+        *(_diagnostico(diagnostico) if diagnostico else []),
         *_servicos(alerta, fatos),
         *_logs(fatos["logs"]),
         *_cluster(alerta, fatos),
-        f"*Não consegui ver:* {'; '.join(fatos['nao_vi'])}",
-        "_São fatos, sem hipótese. O diagnóstico é do analista._",
+        f"*Não consegui ver:* {'; '.join(fatos['nao_vi'] + _nao_viu(diagnostico))}",
+        *([f"*Sem hipótese:* {_limpo(investigacao.falha)}"] if investigacao and investigacao.falha else []),
+        *([f":warning: {aviso}"] if aviso else []),
+        "_Quem confirma o diagnóstico é o analista._",
     ]
     return "\n".join(linhas)
+
+
+def _diagnostico(d):
+    if d["confianca"] == "sem_hipotese":
+        linhas = [f"*Não achei a causa.* {_limpo(d['hipotese'])}"]
+    else:
+        linhas = [f"*Hipótese* (confiança {CONFIANCA[d['confianca']]}): {_limpo(d['hipotese'])}"]
+    linhas += [f"• {_limpo(evidencia)}" for evidencia in d["evidencias"]]
+    return [*linhas, f"*O que fazer:* {_limpo(d['o_que_fazer'])}", "", "*Fatos*"]
+
+
+def _nao_viu(diagnostico):
+    return [_limpo(item) for item in diagnostico["nao_consegui_ver"]] if diagnostico else []
 
 
 def _servicos(alerta, fatos):
@@ -68,7 +89,9 @@ def _medida(medida, antes):
     ]
     if medida["p95_ms"] is not None:
         comparado = antes and antes["p95_ms"] is not None
-        partes.append(f"p95 de {_tempo(medida['p95_ms'])}" + (f" (antes {_tempo(antes['p95_ms'])})" if comparado else ""))
+        partes.append(
+            f"p95 de {_tempo(medida['p95_ms'])}" + (f" (antes {_tempo(antes['p95_ms'])})" if comparado else "")
+        )
     return ", ".join(partes) + ("" if antes else ", sem medida de antes")
 
 
