@@ -8,8 +8,9 @@ import pytest
 
 import perguntas
 import slack
-from conftest import AGORA, etapa_medida
+from conftest import AGORA, DIAGNOSTICO, etapa_medida
 from fontes import FonteFora
+from investigacao import Investigacao
 
 WEBHOOK = "https://hooks.exemplo/segredo"
 
@@ -219,3 +220,35 @@ def test_falta_de_trace_nao_vira_tudo_normal(alerta, fontes):
     fontes.etapas_agora = []
 
     assert etapas(alerta, fontes) == ["*Etapas:* nenhum trace nos últimos 5 min (antes 1 etapa)"]
+
+
+def acoes(alerta, fontes, **mudancas):
+    """As linhas entre as evidências e os fatos."""
+    feita = Investigacao(diagnostico={**DIAGNOSTICO, **mudancas})
+    linhas = slack.montar(alerta, perguntas.fazer(alerta, fontes, AGORA), AGORA, feita).splitlines()
+    return linhas[3 : linhas.index("*Fatos*") - 1]
+
+
+def test_primeiro_confirmar_e_depois_a_recomendacao(alerta, fontes):
+    assert acoes(alerta, fontes) == [
+        "*Confirme antes:* Ver o estado do banco.",
+        "*Recomendação da IA, não é certeza:* Voltar a versão pelo gitops. Risco: perde a correção de ontem.",
+    ]
+
+
+def test_sem_recomendacao_fica_so_o_que_conferir(alerta, fontes):
+    assert acoes(alerta, fontes, recomendacao="") == ["*O que conferir:* Ver o estado do banco."]
+
+
+def test_sem_nada_a_conferir_a_linha_nao_sai_vazia(alerta, fontes):
+    assert acoes(alerta, fontes, confirmar_antes="", recomendacao="") == []
+
+
+@pytest.mark.parametrize(
+    "mudancas",
+    [{"recomendacao": "avise <!channel>"}, {"confirmar_antes": "<!channel>"}, {"confirmar_antes": "<!channel>", "recomendacao": ""}],
+)
+def test_acoes_da_ia_nao_conseguem_chamar_o_canal(alerta, fontes, mudancas):
+    linhas = "\n".join(acoes(alerta, fontes, **mudancas))
+
+    assert "&lt;!channel&gt;" in linhas and "<!channel>" not in linhas
