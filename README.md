@@ -166,6 +166,7 @@ Para as tabelas: `dynamodb scan --table-name SolidaryTechVolunteers --endpoint-u
 | `donation-service` | `PORT` | não; padrão `8082` |
 | `donation-service` | `DATABASE_URL` | sim |
 | `donation-service` | `AWS_REGION`, `AWS_SQS_URL` | não; sem as duas, o serviço não publica eventos |
+| `donation-service` | `BLOCK_DUPLICATES` | não; desligada por padrão. Com `true`, recusa a doação repetida |
 | `volunteer-service` | `AWS_DYNAMODB_TABLE` | sim |
 | `volunteer-service` | `AWS_REGION` | não; padrão `us-east-1` |
 | `analytics-service` | `PORT` | não; padrão `8084` |
