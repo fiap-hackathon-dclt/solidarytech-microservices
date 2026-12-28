@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 from conftest import AGORA, INICIO
 from memoria import BRASILIA, DIA
@@ -40,3 +41,30 @@ def test_resposta_vira_texto_porque_o_dynamodb_nao_aceita_float(memoria, tabela,
     memoria.guardar(alerta, "msg-1", fatos, "texto", AGORA, 3)
 
     assert json.loads(tabela.do_tipo("ANALISE#")[0]["resposta"]) == {"erro_pct": 0.5}
+
+
+def test_registro_de_um_pr_abre_e_sai_sem_email(memoria, tabela, alerta):
+    linhas = "main.go\n@@ -5,10 +5,14 @@ import (\n+// autor:\nmaria.silva@exemplo.com.br"
+    fatos = {"passos": [{"pergunta": "prs", "fonte": "f", "resposta": {"l": linhas}, "falha": "", "duracao_ms": 1}]}
+    diagnostico = {"hipotese": "O trecho\n@@ -5,10 +5,14 @@ é de\nmaria.silva@exemplo.com.br"}
+    investigacao = SimpleNamespace(passos=[], diagnostico=diagnostico, falha="")
+    modelo = SimpleNamespace(nome="modelo", tokens=1, gasto=0)
+
+    memoria.guardar(alerta, "msg-1", fatos, "texto", AGORA, 3, investigacao, modelo)
+
+    assert json.loads(tabela.do_tipo("ANALISE#")[0]["resposta"]) == {
+        "l": "main.go\n@@ -5,10 +5,14 @@ import (\n+// autor:\n[e-mail]"
+    }
+    assert json.loads(tabela.do_tipo("MES#")[0]["diagnostico"]) == {
+        "hipotese": "O trecho\n@@ -5,10 +5,14 @@ é de\n[e-mail]"
+    }
+
+
+def test_campos_de_texto_tambem_saem_sem_email(memoria, tabela, alerta):
+    passo = {"pergunta": "de maria@exemplo.com", "fonte": "f", "resposta": "", "falha": "maria@exemplo.com", "duracao_ms": 1}
+
+    memoria.guardar(alerta, "msg-1", {"passos": [passo]}, "para maria@exemplo.com", AGORA, 3)
+
+    (gravado,), (resumo,) = tabela.do_tipo("ANALISE#"), tabela.do_tipo("MES#")
+    assert (gravado["pergunta"], gravado["falha"]) == ("de [e-mail]", "[e-mail]")
+    assert resumo["mensagem_slack"] == "para [e-mail]"
