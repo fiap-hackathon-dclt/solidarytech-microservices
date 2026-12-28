@@ -45,6 +45,7 @@ type App struct {
 	DB          *sql.DB
 	SqsClient   *sqs.Client
 	SqsQueueURL string
+	Duplicates  *duplicateGuard
 }
 
 func main() {
@@ -96,7 +97,7 @@ func main() {
 		slog.Info("Integração com AWS SQS ativada.")
 	}
 
-	app := &App{DB: db, SqsClient: sqsClient, SqsQueueURL: queueURL}
+	app := &App{DB: db, SqsClient: sqsClient, SqsQueueURL: queueURL, Duplicates: guardFromEnv()}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", app.HealthHandler)
@@ -198,6 +199,19 @@ func parseBefore(rawQuery string) (int32, error) {
 	return int32(id), nil
 }
 
+// save grava a doação e preenche o que o banco devolve.
+func (a *App) save(ctx context.Context, d *Donation) error {
+	if a.Duplicates != nil {
+		if err := a.Duplicates.check(*d); err != nil {
+			return err
+		}
+	}
+	return a.DB.QueryRowContext(ctx,
+		"INSERT INTO donations (ngo_id, amount, donor_name, status) VALUES ($1, $2, $3, $4) RETURNING id, amount, created_at",
+		d.NgoID, d.Amount, d.DonorName, d.Status,
+	).Scan(&d.ID, &d.Amount, &d.CreatedAt)
+}
+
 func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	w.Header().Set("Content-Type", "application/json")
@@ -210,12 +224,7 @@ func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		d.Status = "APPROVED" // Simulação de gateway de pagamento
-		err := a.DB.QueryRowContext(ctx,
-			"INSERT INTO donations (ngo_id, amount, donor_name, status) VALUES ($1, $2, $3, $4) RETURNING id, amount, created_at",
-			d.NgoID, d.Amount, d.DonorName, d.Status,
-		).Scan(&d.ID, &d.Amount, &d.CreatedAt)
-
-		if err != nil {
+		if err := a.save(ctx, &d); err != nil {
 			slog.ErrorContext(ctx, "Erro ao salvar doação", "erro", err)
 			http.Error(w, `{"error":"Erro interno"}`, http.StatusInternalServerError)
 			return
