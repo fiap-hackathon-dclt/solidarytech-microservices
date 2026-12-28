@@ -23,7 +23,7 @@ O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termi
 ### Como o `aiops-service` investiga
 
 ```
-alerta → fatos, pelo código → a IA pede consultas, e o código as faz → 1 mensagem no Slack
+alerta → fatos e PRs, pelo código → a IA pede consultas, e o código as faz → 1 mensagem no Slack
 ```
 
 A IA não acessa nada: ela pede, e o código decide se faz. São sete consultas, todas de leitura:
@@ -38,7 +38,15 @@ A IA não acessa nada: ela pede, e o código decide se faz. São sete consultas,
 | Mudanças, na AWS | O código de uma mudança que está nos fatos | Só o que o CloudTrail guardou. O nome de uma pessoa vira `[usuário]`, e um IP público, `[ip]` |
 | Banco ou fila, na AWS | Um dos dois bancos ou das duas filas, e o período | Só esses quatro, até 1 dia. São medidas, nunca o conteúdo |
 
-O GitHub é lido sem senha, porque os repositórios são públicos. Nesse modo ele aceita 60 pedidos por hora: cada análise gasta 4, e cada mudança que a IA abre, mais 2. Se acabarem na coleta dos fatos, a mensagem avisa.
+O GitHub é lido sem senha, porque os repositórios são públicos. Nesse modo ele aceita 60 pedidos por hora: cada análise gasta de 4 a 8, e cada mudança que a IA abre, mais 2. Se acabarem na coleta dos fatos, a mensagem avisa.
+
+Mudança é o que mais causa falha, e por isso **toda análise avalia os PRs recentes**. O código abre até 4 antes de chamar a IA, e ela dá um parecer de cada um: causa, sem relação ou não dá para dizer.
+
+- **Quais:** até 3 dos que entraram desde 1 h antes do alerta, com os do serviço do alerta primeiro. A mensagem diz quantos ficaram de fora
+- **A versão que esse serviço está rodando,** mesmo antiga: ligar uma opção hoje pode acordar um defeito de dias atrás. Se o alerta é do cluster inteiro, vale a do `donation-service`
+- **Código dos serviços:** só conta quando chega ao cluster, promovido no `solidarytech-gitops` ou de carona na promoção de um PR mais novo. As promoções do próprio `aiops-service` ficam de fora
+- **PR grande:** a IA recebe até 12.000 letras de cada um, com o código antes dos testes e da documentação. Se faltou código, ele sai como "visto em parte"
+- **Se ela esquecer um,** o código cobra uma vez. O que ficar sem parecer sai como "não analisado"
 
 Da AWS, o código pergunta três coisas antes de chamar a IA ([ADR 0107](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0107-a-ia-le-a-aws-pela-role-do-pod.md)): o que mudou desde 1 h antes do alerta, o estado dos bancos e as medidas dos bancos e das filas. O CloudTrail pode levar cerca de 5 min para mostrar uma mudança.
 
@@ -62,12 +70,13 @@ Um banco ou uma fila só aparece na mensagem quando passa do limite. Vale o pior
 Os limites de cada análise ([ADR 0103](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0103-os-guardrails-da-ia-ficam-no-codigo.md)):
 
 - **15 consultas e 5 min.** O último minuto fica guardado para a conclusão
-- **4.000 letras por resposta,** com aviso à IA quando algo é cortado
+- **4.000 letras por consulta,** com aviso à IA quando algo é cortado
 - **Senha, token e chave,** nos formatos conhecidos, viram `[segredo]` antes de chegar à IA. **E-mail** vira `[e-mail]` antes do Slack e da tabela
-- **A recomendação é um palpite, e não a resposta.** Ela só sai com confiança alta ou média, depois do que confirmar. Com comando ou link, o código a descarta: a correção vai por PR
+- **A recomendação é um palpite, e não a resposta.** Ela só sai com confiança alta ou média, depois do que confirmar, em duas partes: o que fazer agora, como reverter um PR, e o que corrigir depois, com calma
+- **O código descarta a recomendação** com comando ou link, que cite um PR fora dos fatos ou que mande reverter, no campo próprio ou no texto, um PR que a IA não apontou como causa. O nome e o link do PR a reverter são escritos pelo código
 - **A partir de US$ 4 gastos,** cada mensagem traz um aviso. O total fica na tabela `SolidaryTechAIOps`
 
-A mensagem traz uma linha por assunto. Os avisos do cluster e a lista de mudanças só viram um resumo quando a IA diz que é alarme falso e o código também não vê problema. As evidências saem com uma hipótese. Cada passo da análise fica 30 dias na tabela `SolidaryTechAIOps`.
+A mensagem traz uma linha por assunto. Os avisos do cluster, a lista de mudanças e a dos PRs só viram um resumo quando a IA diz que é alarme falso e o código também não vê problema. As evidências saem com uma hipótese. Cada passo da análise fica 30 dias na tabela `SolidaryTechAIOps`.
 
 Se a IA falhar, faltar a chave ou estourar o tempo, a mensagem sai só com os fatos e diz o motivo.
 

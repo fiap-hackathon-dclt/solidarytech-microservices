@@ -400,6 +400,7 @@ def test_mudanca_aberta_sai_so_com_os_campos_da_lista(github):
 
     aberta = fontes.mudanca("solidarytech-gitops", "247f0a8")
 
+    assert aberta == fontes.abrir("solidarytech-gitops", "247f0a8")
     assert aberta == {
         "versao": "247f0a8",
         "quando": "2026-12-24T22:09:45Z",
@@ -437,3 +438,10 @@ def test_github_sem_conexao_segue_com_o_motivo(github):
 
     with pytest.raises(FonteFora, match="sem conexão"):
         fontes.mudancas(ANTES)
+
+
+def test_titulo_enorme_nao_perde_o_numero_do_pr(github):
+    merge = "Merge pull request #30 from org/ramo\n\n" + "x" * 300
+    fontes, _ = github({"commits/cccccc3": {**commit("cccccc3", merge), "files": []}})
+
+    assert fontes.abrir("solidarytech-iac", "cccccc3")["titulo"] == "x" * 200 + " (PR #30)"

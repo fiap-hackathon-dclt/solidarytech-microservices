@@ -212,6 +212,10 @@ class Fontes:
         # O GitHub entrega também o commit de um PR que qualquer pessoa abriu: só vale o que está na main.
         if self._no_github(f"{repositorio}/compare/main...{versao}")["ahead_by"] != 0:
             raise FonteFora("esta versão não está na main")
+        return self.abrir(repositorio, versao)
+
+    def abrir(self, repositorio, versao):
+        """Sem conferir a main: só para a versão que veio da lista de mudanças ou do cluster."""
         commit = self._no_github(f"{repositorio}/commits/{versao}")
         arquivos = [
             {"nome": a["filename"], "mais": a["additions"], "menos": a["deletions"], "diff": a.get("patch", "")}
@@ -260,11 +264,12 @@ def _mudanca(commit):
     linhas = [linha for linha in commit["commit"]["message"].splitlines() if linha.strip()]
     pr = re.match(r"Merge pull request (#\d+)", linhas[0])
     # Num merge, o título do PR é a segunda linha.
-    titulo = f"{linhas[1]} (PR {pr[1]})" if pr and len(linhas) > 1 else linhas[0]
+    do_pr = pr and len(linhas) > 1
+    titulo = re.sub(r"\b([0-9a-f]{7})[0-9a-f]{33}\b", r"\1", linhas[1] if do_pr else linhas[0])[:200]
     return {
         "versao": commit["sha"][:7],
         "quando": commit["commit"]["committer"]["date"],
-        "titulo": re.sub(r"\b([0-9a-f]{7})[0-9a-f]{33}\b", r"\1", titulo)[:200],
+        "titulo": f"{titulo} (PR {pr[1]})" if do_pr else titulo,
     }
 
 

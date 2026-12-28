@@ -20,7 +20,7 @@ def test_alerta_novo_vai_ao_slack_grava_e_apaga(fila, memoria, fontes, slack, ta
 
     slack.assert_called_once()
     assert "não dá para doar" in slack.call_args.args[0]
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 13
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 14
     assert len(tabela.do_tipo("MES#")) == 1
     fila.apagar.assert_called_once()
 
@@ -142,7 +142,7 @@ def test_com_a_ia_sai_uma_mensagem_so_com_a_hipotese(fila, memoria, fontes, slac
     texto = slack.call_args.args[0]
     assert texto.index("*Hipótese* (confiança média)") < texto.index("*Fatos*") < texto.index("*Cluster:*")
     assert "o banco, na AWS" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 14
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 15
     assert tabela.do_tipo("MES#")[0]["custo_usd"] == modelo.gasto
 
 
@@ -189,7 +189,7 @@ def test_sem_a_chave_seguem_os_fatos_com_o_motivo(fila, memoria, fontes, slack, 
 
     texto = slack.call_args.args[0]
     assert texto.startswith("*Fatos:") and "*Sem hipótese:* a chave da OpenAI não está cadastrada" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 13
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 14
 
 
 @pytest.mark.parametrize(
@@ -246,7 +246,7 @@ def test_tabela_lenta_desiste_logo(monkeypatch):
 
 
 def test_no_pior_caso_o_aviso_sai_antes_do_fim_do_job(fila, memoria, fontes, slack, relogio):
-    """Todas as fontes mudas, a OpenAI gastando todo o tempo e a tabela no limite dela."""
+    """O GitHub no último segundo de cada pedido, as outras fontes mudas, e a OpenAI e a tabela no limite delas."""
 
     def muda(*args, **kwargs):
         relogio.agora += TEMPO_LIMITE
@@ -260,6 +260,17 @@ def test_no_pior_caso_o_aviso_sai_antes_do_fim_do_job(fila, memoria, fontes, sla
     fontes.metricas = fontes.logs = fontes.series = fontes.cluster = muda
     fontes.etapas = fontes.traces = datadog_mudo
     fontes.aws.mudancas = fontes.aws.estado_do_banco = fontes.aws.medidas = muda
+
+    def no_limite(pedidos, resposta):
+        def responder(*_):
+            relogio.agora += TEMPO_LIMITE * pedidos
+            return resposta
+
+        return responder
+
+    mudou = {"repositorio": "solidarytech-iac", "quando": "2026-12-28T18:00:00Z", "titulo": "fix: x"}
+    fontes.mudancas = no_limite(3, [{**mudou, "versao": str(n) * 7} for n in range(4)])
+    fontes.terraform, fontes.abrir = no_limite(1, []), no_limite(1, {**mudou, "arquivos": []})
     traces = pedir("buscar_traces", servico="ngo-service", inicio_min=60, fim_min=0, so_erros=False)
     modelo = ModeloFalso([traces] * 9, SemTempo("a OpenAI não respondeu a tempo"))
     original = modelo.pedir
@@ -274,6 +285,8 @@ def test_no_pior_caso_o_aviso_sai_antes_do_fim_do_job(fila, memoria, fontes, sla
     processar(fila, memoria, fontes, slack, modelo)
 
     slack.assert_called_once()
+    # Ela ainda teve tempo de concluir.
+    assert modelo.prazos[0] > 0
     # O resto do Job: 20 s esperando a fila, 40 s de tabela e 36 s de Slack, com as três tentativas.
     assert relogio.agora - comeco + 96 <= 480 - 60
 

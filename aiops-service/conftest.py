@@ -136,6 +136,7 @@ class FontesFalsas:
         self.entraram = []
         self.execucoes = []
         self.aberta = {"versao": "247f0a8", "quando": "2026-12-24T22:09:45Z", "titulo": "Índice (PR #30)", "arquivos": []}
+        self.abertos, self.titulos = [], {}
         self.resultado = []
         self.pedidos = []
         self.periodos = []
@@ -181,6 +182,13 @@ class FontesFalsas:
         self.pedidos.append((repositorio, versao))
         return self._responder("github", self.aberta)
 
+    def abrir(self, repositorio, versao):
+        self.abertos.append((repositorio, versao))
+        titulo = f"{self.titulos.get(versao, 'feat: x')} (PR #{len(self.abertos)})"
+        arquivos = [{"nome": "main.go", "mais": 1, "menos": 0, "diff": f"+ linha de {versao}"}]
+        aberto = {"versao": versao, "quando": INICIO.isoformat(), "titulo": titulo, "arquivos": arquivos}
+        return self._responder(versao, self._responder("github", aberto))
+
     def cluster(self, caminho):
         tipo = caminho.partition("?")[0].rpartition("/")[2]
         return self._responder(tipo, self.objetos[tipo])
@@ -191,7 +199,10 @@ DIAGNOSTICO = {
     "hipotese": "O banco recusou conexões.",
     "evidencias": ["41 erros de conexão desde 14h02"],
     "confirmar_antes": "Ver o estado do banco.",
+    "prs": [],
+    "reverter": "",
     "recomendacao": "Voltar a versão pelo gitops. Risco: perde a correção de ontem.",
+    "correcao": "",
     "nao_consegui_ver": ["o banco, na AWS"],
 }
 
@@ -218,6 +229,7 @@ class ModeloFalso:
         self.gasto, self.tokens = Decimal("0.01"), 1000
 
     def pedir(self, instrucoes, conversa, ferramentas, escolha, segundos):
+        assert len(self.conversas) < 30, "a conversa com a IA não termina"
         self.conversas.append(list(conversa))
         self.escolhas.append(escolha)
         self.prazos.append(segundos)

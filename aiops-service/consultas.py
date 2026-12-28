@@ -8,10 +8,10 @@ from aws import RECURSOS
 from fontes import LIMITE_DE_LINHAS, MAX_ETAPAS, REPOSITORIOS, FonteFora
 from memoria import BRASILIA
 from perguntas import SERVICOS, agrupar
+from prs import cortar, em_texto
 
 log = logging.getLogger(__name__)
 
-MAX_LETRAS = 4000
 MAX_SERIES = 20
 PONTOS = 12
 MAX_MOTIVO = 500
@@ -126,7 +126,7 @@ class Consultas:
             return "nenhuma", "", f"a consulta {nome} não existe"
         fonte, consultar = self._permitidas[nome]
         try:
-            return fonte, _cortar(em_brasilia(consultar(**json.loads(argumentos)))), ""
+            return fonte, cortar(em_brasilia(consultar(**json.loads(argumentos)))), ""
         except FonteFora as erro:
             return fonte, "", str(erro)
         except (TypeError, ValueError) as erro:
@@ -205,15 +205,7 @@ class Consultas:
         # O texto entra no endereço do pedido: sem isto, ela poderia pedir outra página do GitHub.
         if not COMMIT.fullmatch(versao):
             raise ValueError("versao é o código do commit, de 7 a 40 letras e números")
-        mudanca = self._fontes.mudanca(repositorio, versao)
-        nomes = ", ".join(f"{a['nome']} (+{a['mais']} -{a['menos']})" for a in mudanca["arquivos"])
-        achados = [a for a in mudanca["arquivos"] if arquivo in a["nome"]]
-        # Se for preciso cortar, que seja a documentação.
-        achados.sort(key=lambda a: a["nome"].endswith(".md"))
-        return "\n".join(
-            [f"{mudanca['quando']} {mudanca['titulo']}", f"Arquivos: {nomes}"]
-            + [f"\n{a['nome']}\n{a['diff'] or 'sem linhas para mostrar'}" for a in achados]
-        )
+        return em_texto(self._fontes.mudanca(repositorio, versao), arquivo)
 
     def _mudanca_aws(self, id):
         if not EVENTO.fullmatch(id):
@@ -254,12 +246,6 @@ def _exigir_alvo(consulta):
     for metrica, filtros in SELETOR.findall(consulta):
         if metrica.lower() in PALAVRAS and not ALVO.search(filtros):
             raise ValueError('escreva o nome da métrica, ou filtre por namespace="solidarytech"')
-
-
-def _cortar(texto):
-    if len(texto) <= MAX_LETRAS:
-        return texto
-    return texto[:MAX_LETRAS] + f"\n[cortado: {MAX_LETRAS} de {len(texto)} letras. Peça algo mais específico]"
 
 
 def _rotulos(metrica):

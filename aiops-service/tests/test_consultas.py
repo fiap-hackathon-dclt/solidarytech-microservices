@@ -5,8 +5,9 @@ import pytest
 
 from aws import RECURSOS
 from conftest import AGORA, mudanca_aws
-from consultas import FERRAMENTAS, MAX_LETRAS, MAX_MOTIVO, MAX_SERIES, Consultas
+from consultas import FERRAMENTAS, MAX_MOTIVO, MAX_SERIES, Consultas
 from fontes import MAX_ETAPAS, FonteFora
+from prs import MAX_LETRAS
 
 
 def fazer(fontes, ferramenta, /, **argumentos):

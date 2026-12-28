@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from aws import DO_CLUSTER, DO_TERRAFORM, RECURSOS, de_automacao
 from memoria import BRASILIA
 from prazo import com_prazo
+from prs import PROMOCAO
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +28,8 @@ MAX_ACOES = 4
 APAGA = re.compile(r"^(?:Delete|Remove|Revoke|Detach|Terminate|Stop|Disable|Schedule\w*Deletion)")
 # O que o CloudTrail leva para mostrar uma mudança.
 ATRASO_DA_AWS = timedelta(minutes=5)
-PROMOCAO = re.compile(r"chore: promote (\S+) to ([0-9a-f]{7})")
+PR = re.compile(r"PR #(\d+) do ([\w-]+)")
+PARECER = {"causa": "*causa*", "sem_relacao": "sem relação", "nao_sei": "não dá para dizer", "nao_analisado": "*não analisado*"}
 # O banco segue atendendo enquanto faz o backup do dia.
 BANCO_NO_AR = ("available", "backing-up")
 FILA_DE_FALHAS = "fila de falhas"
@@ -86,7 +88,7 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
     nao_vi = fatos["nao_vi"] + _nao_viu(diagnostico)
     linhas = [
         f"*{tipo}: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
-        *(_diagnostico(diagnostico) if diagnostico else []),
+        *(_diagnostico(diagnostico, fatos, detalhar) if diagnostico else []),
         *_servicos(alerta, fatos),
         *_etapas(fatos),
         *_logs(fatos["logs"]),
@@ -101,18 +103,47 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
     return "\n".join(linhas)
 
 
-def _diagnostico(d):
+def _diagnostico(d, fatos, detalhar):
     if d["confianca"] in SEM_CAUSA:
         linhas = [f"*{SEM_CAUSA[d['confianca']]}* {_limpo(d['hipotese'])}"]
     else:
         linhas = [f"*Hipótese* (confiança {CONFIANCA[d['confianca']]}): {_limpo(d['hipotese'])}"]
         linhas += [f"• {_limpo(evidencia)}" for evidencia in d["evidencias"]]
-    if d["recomendacao"]:
+    if d["reverter"] or d["recomendacao"]:
+        agora = [f"reverter o {_com_link(d['reverter'])}."] if d["reverter"] else []
         linhas.append(f"*Confirme antes:* {_limpo(d['confirmar_antes'])}")
-        linhas.append(f"*Recomendação da IA, não é certeza:* {_limpo(d['recomendacao'])}")
+        linhas.append("*Recomendação da IA, não é certeza:*")
+        linhas.append(f"• *Agora:* {' '.join([*agora, _limpo(d['recomendacao'])]).strip()}")
+        if d["correcao"]:
+            linhas.append(f"• *Depois, com calma:* {_limpo(d['correcao'])}")
     elif d["confirmar_antes"]:
         linhas.append(f"*O que conferir:* {_limpo(d['confirmar_antes'])}")
-    return [*linhas, "", "*Fatos*"]
+    return [*linhas, *_prs(d["prs"], fatos, detalhar), "", "*Fatos*"]
+
+
+def _prs(pareceres, fatos, detalhar):
+    if not pareceres:
+        return []
+    sobraram = fatos["prs"]["sobraram"]
+    if not detalhar and not sobraram and all(pr["parecer"] == "sem_relacao" and not pr["em_parte"] for pr in pareceres):
+        return [f"*PRs analisados pela IA:* {len(pareceres)}, nenhum com relação"]
+    return [
+        "*PRs analisados pela IA:*",
+        *(_parecer(pr) for pr in pareceres),
+        *([f"• e mais {sobraram} da última hora, sem análise"] if sobraram else []),
+    ]
+
+
+def _parecer(pr):
+    marcas = (", no ar" if pr["no_ar"] else "") + (", visto em parte" if pr["em_parte"] else "")
+    motivo = f". {_limpo(pr['motivo'])}" if pr["motivo"] else ""
+    return f"• {_com_link(pr['nome'])}{marcas}: {PARECER[pr['parecer']]}{motivo}"
+
+
+def _com_link(nome):
+    # O link é montado aqui: um que a IA escrevesse poderia levar a qualquer lugar.
+    pr = PR.fullmatch(nome)
+    return f"<https://github.com/fiap-hackathon-dclt/{pr[2]}/pull/{pr[1]}|{nome}>" if pr else nome
 
 
 def _nao_viu(diagnostico):
@@ -325,7 +356,7 @@ def _mudancas(fatos, agora, detalhar):
         return []
     ate = _desde(agora - ATRASO_DA_AWS, agora)
     if quantas:
-        return [f"*Mudanças:* {_vezes(quantas, 'verificada')}, nenhuma apontada como causa (AWS até {ate})"]
+        return [f"*Mudanças:* {_vezes(quantas, 'encontrada')}, nenhuma apontada como causa (AWS até {ate})"]
     return [f"*Mudanças:* nenhuma nos serviços, e nenhuma na AWS até {ate}"]
 
 

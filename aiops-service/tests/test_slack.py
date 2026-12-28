@@ -282,7 +282,8 @@ def acoes(alerta, fontes, **mudancas):
 def test_primeiro_confirmar_e_depois_a_recomendacao(alerta, fontes):
     assert acoes(alerta, fontes) == [
         "*Confirme antes:* Ver o estado do banco.",
-        "*Recomendação da IA, não é certeza:* Voltar a versão pelo gitops. Risco: perde a correção de ontem.",
+        "*Recomendação da IA, não é certeza:*",
+        "• *Agora:* Voltar a versão pelo gitops. Risco: perde a correção de ontem.",
     ]
 
 
@@ -408,7 +409,7 @@ def test_no_alarme_falso_mudancas_e_avisos_viram_um_resumo(alerta, fontes):
     texto = calmo(alerta, fatos)
 
     assert "*Parece alarme falso.* O banco recusou conexões." in texto
-    assert mudancas(texto) == [f"*Mudanças:* 3 verificadas, nenhuma apontada como causa (AWS até {ATE})"]
+    assert mudancas(texto) == [f"*Mudanças:* 3 encontradas, nenhuma apontada como causa (AWS até {ATE})"]
     assert "*Cluster:* nenhum reinício, 1 aviso do Kubernetes" in texto and "Unhealthy" not in texto
 
 
@@ -661,3 +662,67 @@ def test_doacao_antiga_na_fila_de_falhas_e_lembrada(alerta, fontes, quantas, fra
     assert bancos_e_filas(alerta, fontes, fila_de_falhas={"esperando": (quantas, quantas)}) == [
         f"*Bancos e filas:* nenhum fora do normal{frase}"
     ]
+
+
+IAC, NGO = "PR #49 do solidarytech-iac", "commit c526a70 do solidarytech-microservices"
+LINK = "https://github.com/fiap-hackathon-dclt/solidarytech-iac/pull/49"
+
+
+def parecer(nome=IAC, qual="sem_relacao", motivo="só muda a role <!channel>", no_ar=False, em_parte=False):
+    return {"versao": "0a33cf8", "nome": nome, "no_ar": no_ar, "em_parte": em_parte, "parecer": qual, "motivo": motivo}
+
+
+def dos_prs(texto):
+    linhas = texto.splitlines()
+    comeco = next(n for n, linha in enumerate(linhas) if linha.startswith("*PRs"))
+    return linhas[comeco : linhas.index("", comeco)]
+
+
+def test_cada_pr_sai_com_o_parecer_e_o_link(alerta, fontes):
+    vistos = [parecer(qual="causa"), parecer(NGO, "nao_sei", "", no_ar=True, em_parte=True), parecer(qual="nao_analisado", motivo="HTTP 403")]
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["prs"]["sobraram"] = 2
+
+    assert dos_prs(calmo(alerta, fatos, confianca="alta", prs=vistos)) == [
+        "*PRs analisados pela IA:*",
+        f"• <{LINK}|{IAC}>: *causa*. só muda a role &lt;!channel&gt;",
+        f"• {NGO}, no ar, visto em parte: não dá para dizer",
+        f"• <{LINK}|{IAC}>: *não analisado*. HTTP 403",
+        "• e mais 2 da última hora, sem análise",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("qual", "em_parte", "sobraram", "resumo"),
+    [("sem_relacao", False, 0, True), ("sem_relacao", False, 1, False), ("sem_relacao", True, 0, False), ("nao_analisado", False, 0, False)],
+)
+def test_no_alarme_falso_os_prs_so_resumem_quando_todos_foram_vistos(alerta, fontes, qual, em_parte, sobraram, resumo):
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["prs"]["sobraram"] = sobraram
+
+    linhas = dos_prs(calmo(alerta, fatos, prs=[parecer(), parecer(qual=qual, em_parte=em_parte)]))
+
+    assert (linhas == ["*PRs analisados pela IA:* 2, nenhum com relação"]) is resumo
+
+
+def test_reverter_primeiro_e_corrigir_depois(alerta, fontes):
+    pedido = {"reverter": IAC, "recomendacao": "Risco: volta a lentidão.", "correcao": "Corrigir o limite, em main.go."}
+
+    linhas = calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", **pedido).splitlines()
+
+    comeco = linhas.index("*Recomendação da IA, não é certeza:*")
+    assert linhas[comeco - 1].startswith("*Confirme antes:*")
+    assert linhas[comeco + 1 : comeco + 3] == [
+        f"• *Agora:* reverter o <{LINK}|{IAC}>. Risco: volta a lentidão.",
+        "• *Depois, com calma:* Corrigir o limite, em main.go.",
+    ]
+
+
+def test_so_reverter_ja_e_recomendacao_e_a_correcao_sai_limpa(alerta, fontes):
+    texto = calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", reverter=IAC, correcao="<!channel>")
+
+    assert f"• *Agora:* reverter o <{LINK}|{IAC}>.\n• *Depois, com calma:* &lt;!channel&gt;\n" in texto
+
+
+def test_na_falha_real_cada_pr_sai_mesmo_sem_relacao(alerta, fontes):
+    assert len(dos_prs(calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", prs=[parecer(), parecer()]))) == 3

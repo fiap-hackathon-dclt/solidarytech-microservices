@@ -80,8 +80,10 @@ def test_todas_as_fontes_fora_ainda_devolve_o_que_faltou(alerta, fontes):
 
     fatos = fazer(alerta, fontes)
 
-    assert len(fatos["nao_vi"]) == len(fatos["passos"]) == 13
-    assert all(p["falha"] == "sem conexão" for p in fatos["passos"])
+    # Sem a lista de mudanças não há PR a abrir, e o motivo já saiu uma vez.
+    com_falha = [p for p in fatos["passos"] if p["pergunta"] != "prs"]
+    assert len(fatos["nao_vi"]) == len(com_falha) == 13 and not fontes.abertos
+    assert all(p["falha"] == "sem conexão" for p in com_falha)
 
 
 def test_resposta_inesperada_nao_derruba_a_analise(alerta, fontes):
@@ -106,7 +108,9 @@ def test_so_o_deploy_da_ultima_hora_aparece(alerta, fontes):
     deployments = fazer(alerta, fontes)["deployments"]
 
     assert deployments["donation-service"]["deploy"]["versao"] == "cb0ab43"
-    assert deployments["ngo-service"]["deploy"] is None
+    assert deployments["ngo-service"]["deploy"] is None and deployments["ngo-service"]["versao"] == "cb0ab43"
+    # A versão que está rodando é aberta, mesmo sem nenhuma mudança na última hora.
+    assert fontes.abertos == [("solidarytech-microservices", "cb0ab43")]
 
 
 def test_deployment_sem_nenhum_pod_pronto(alerta, fontes):
@@ -262,3 +266,14 @@ def test_alerta_que_acabou_de_comecar_usa_a_ultima_medida(fontes):
     fontes.aws.series = {"banco do ngo": {"cpu_pct": [(AGORA - timedelta(minutes=9), 91.0)]}}
 
     assert fazer(alerta, fontes)["medidas_aws"]["banco do ngo"]["cpu_pct"]["pior"] == 91.0
+
+
+def test_sem_a_lista_a_versao_no_ar_ainda_e_aberta(alerta, fontes):
+    fontes.objetos["deployments"] = [deployment()]
+    fontes.fora = {"github": FonteFora("HTTP 500")}
+
+    fatos = fazer(alerta, fontes)
+
+    assert [pr["versao"] for pr in fatos["prs"]["abertos"]] == ["cb0ab43"]
+    # O motivo já saiu na pergunta das mudanças: não se repete.
+    assert not [falta for falta in fatos["nao_vi"] if "PR sem abrir" in falta]
