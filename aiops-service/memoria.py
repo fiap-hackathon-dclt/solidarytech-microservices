@@ -15,6 +15,8 @@ DIA = 24 * HORA
 # O último trecho deixa passar a nova tentativa da mesma mensagem; sem ele, o alerta se perderia.
 PODE_RESERVAR = "attribute_not_exists(PK) OR reservado_em < :uma_hora_atras OR mensagem = :esta"
 
+EM_JSON = ("resposta", "diagnostico")
+
 
 class Memoria:
     def __init__(self, tabela):
@@ -61,10 +63,15 @@ class Memoria:
         try:
             # Uma a uma: a role não tem BatchWriteItem.
             for linha in _linhas(alerta, analise, fatos, texto, agora, duracao_s, investigacao, modelo):
-                self._tabela.put_item(Item={c: sem_email(v) if isinstance(v, str) else v for c, v in linha.items()})
+                self._tabela.put_item(Item=_para_a_tabela(linha))
         except Exception:
             # Já está no Slack: um erro que saísse daqui devolveria o alerta à fila e repetiria a análise.
             log.exception("Análise enviada ao Slack, mas não gravada na tabela")
+
+
+def _para_a_tabela(linha):
+    # O JSON vem por último: trocar depois dele leva o "n" de um "\n@@", e o texto não abre mais (desafio 0054).
+    return {c: json.dumps(v, ensure_ascii=False) if c in EM_JSON else v for c, v in sem_email(linha).items()}
 
 
 def _linhas(alerta, analise, fatos, texto, agora, duracao_s, investigacao, modelo):
@@ -75,7 +82,6 @@ def _linhas(alerta, analise, fatos, texto, agora, duracao_s, investigacao, model
             "PK": f"ANALISE#{analise}",
             "SK": f"PASSO#{numero:02d}",
             **passo,
-            "resposta": json.dumps(passo["resposta"], ensure_ascii=False),
             "expira_em": segundos + 30 * DIA,
         }
         for numero, passo in enumerate(fatos["passos"] + (investigacao.passos if investigacao else []), start=1)
@@ -104,6 +110,6 @@ def _da_ia(investigacao, modelo):
         "tokens": modelo.tokens,
         "custo_usd": modelo.gasto,
         "consultas": len(investigacao.passos),
-        "diagnostico": json.dumps(investigacao.diagnostico, ensure_ascii=False),
+        "diagnostico": investigacao.diagnostico,
         "falha": investigacao.falha,
     }
