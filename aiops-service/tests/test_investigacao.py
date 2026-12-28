@@ -6,7 +6,8 @@ import perguntas
 from conftest import AGORA, DIAGNOSTICO, ModeloFalso, entregar, pedir
 from consultas import Consultas
 from fontes import TEMPO_LIMITE, FonteFora
-from investigacao import ENTREGA, RESERVA_S, investigar
+from instrucoes import INSTRUCOES
+from investigacao import ALARME_FALSO, ENTREGA, RESERVA_S, SEM_HIPOTESE, investigar
 from modelo import IaFora, SemTempo
 
 PODS = pedir("ver_cluster", tipo="pods", nome="")
@@ -82,6 +83,17 @@ def test_hipotese_sem_evidencia_nao_passa(rodar):
     feita = rodar(ModeloFalso(entregar(confianca="alta", evidencias=[" "])))
 
     assert feita.diagnostico["confianca"] == "sem_hipotese"
+
+
+def test_alarme_falso_nao_precisa_de_evidencia_nem_recomenda(rodar):
+    feita = rodar(ModeloFalso(entregar(confianca="alarme_falso", evidencias=[])))
+
+    assert (feita.diagnostico["confianca"], feita.diagnostico["recomendacao"]) == ("alarme_falso", "")
+
+
+@pytest.mark.parametrize("resposta", [SEM_HIPOTESE, ALARME_FALSO])
+def test_as_instrucoes_explicam_as_respostas_sem_causa(resposta):
+    assert f'"{resposta}"' in INSTRUCOES
 
 
 @pytest.mark.parametrize("confianca", ["alta", "media"])
@@ -193,3 +205,11 @@ def test_recomendacao_com_comando_ou_link_nao_sai(rodar, caplog, texto):
 )
 def test_recomendacao_sem_comando_passa_inteira(rodar, texto):
     assert rodar(ModeloFalso(entregar(recomendacao=texto))).diagnostico["recomendacao"] == texto
+
+
+def test_listas_longas_sao_cortadas(rodar):
+    muitas = [f"item {n}" for n in range(9)]
+
+    feita = rodar(ModeloFalso(entregar(evidencias=muitas, nao_consegui_ver=muitas)))
+
+    assert len(feita.diagnostico["evidencias"]) == 3 and len(feita.diagnostico["nao_consegui_ver"]) == 2

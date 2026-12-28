@@ -14,7 +14,8 @@ log = logging.getLogger(__name__)
 # Tempo guardado para ela escrever a conclusão.
 RESERVA_S = 60
 SEM_HIPOTESE = "sem_hipotese"
-CONFIANCAS = ["alta", "media", "baixa", SEM_HIPOTESE]
+ALARME_FALSO = "alarme_falso"
+CONFIANCAS = ["alta", "media", "baixa", SEM_HIPOTESE, ALARME_FALSO]
 PODE_RECOMENDAR = ("alta", "media")
 # Um comando ou link seria copiado no meio do incidente. "Esperar o terraform apply terminar" pode.
 COMANDO = re.compile(
@@ -31,11 +32,15 @@ ENTREGA = ferramenta(
     "entregar_diagnostico",
     "Encerra a investigação e manda o diagnóstico ao analista.",
     confianca={"type": "string", "enum": CONFIANCAS},
-    hipotese={**TEXTO, "description": "A causa mais provável, em até 2 frases. Sem hipótese, o que foi descartado."},
-    evidencias={**LISTA, "description": "Até 4, cada uma com número e horário."},
-    confirmar_antes={**TEXTO, "description": "O que uma pessoa olha antes de agir, em até 2 frases. Só leitura."},
+    hipotese={
+        **TEXTO,
+        "description": "A causa mais provável, em até 2 frases. Sem hipótese, o que descartou e o que ainda falha. "
+        "Num alarme falso, 1 frase.",
+    },
+    evidencias={**LISTA, "description": "Até 3, só as que sustentam a hipótese, cada uma com número e horário."},
+    confirmar_antes={**TEXTO, "description": "O que uma pessoa olha antes de agir, em 1 frase. Só leitura."},
     recomendacao={**TEXTO, "description": "Como resolver e o risco disso, em até 3 frases."},
-    nao_consegui_ver={**LISTA, "description": "O que faltou consultar. Vazio se nada fez falta."},
+    nao_consegui_ver={**LISTA, "description": "Até 2, em poucas palavras: só o que poderia mudar a conclusão. Vazio se nada fez falta."},
 )
 
 
@@ -130,9 +135,9 @@ def _conferir(diagnostico):
     textos += [*diagnostico["evidencias"], *diagnostico["nao_consegui_ver"]]
     if diagnostico["confianca"] not in CONFIANCAS or not all(isinstance(texto, str) for texto in textos):
         raise IaFora("a IA devolveu um diagnóstico fora do formato")
-    evidencias = [e for e in diagnostico["evidencias"] if e.strip()][:4]
+    evidencias = [e for e in diagnostico["evidencias"] if e.strip()][:3]
     # Hipótese sem evidência não passa como hipótese, diga ela o que disser.
-    confianca = diagnostico["confianca"] if evidencias else SEM_HIPOTESE
+    confianca = diagnostico["confianca"] if evidencias or diagnostico["confianca"] == ALARME_FALSO else SEM_HIPOTESE
     confirmar, recomendacao = diagnostico["confirmar_antes"].strip(), diagnostico["recomendacao"].strip()
     # Com pouca confiança, uma solução bem escrita levaria a pessoa ao erro.
     if confianca not in PODE_RECOMENDAR or not confirmar:
@@ -146,5 +151,5 @@ def _conferir(diagnostico):
         "evidencias": [e[:300] for e in evidencias],
         "confirmar_antes": confirmar[:600],
         "recomendacao": recomendacao[:600],
-        "nao_consegui_ver": [n[:200] for n in diagnostico["nao_consegui_ver"] if n.strip()][:4],
+        "nao_consegui_ver": [n[:200] for n in diagnostico["nao_consegui_ver"] if n.strip()][:2],
     }
