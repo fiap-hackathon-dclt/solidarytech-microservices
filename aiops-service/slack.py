@@ -19,6 +19,8 @@ CONFIANCA = {"alta": "alta", "media": "média", "baixa": "baixa"}
 MAX_ETAPAS = 5
 # Etapa rara some sozinha: sem isto, viraria alarme falso.
 MIN_PARA_SUMIR = 10
+MAX_MUDANCAS = 5
+RESULTADO = {"success": "terminou bem", "failure": "falhou", "cancelled": "foi cancelado"}
 
 
 class SlackRecusou(Exception):
@@ -67,6 +69,7 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
         *_etapas(fatos),
         *_logs(fatos["logs"]),
         *_cluster(alerta, fatos),
+        *_mudancas(alerta, fatos, agora),
         f"*Não consegui ver:* {'; '.join(fatos['nao_vi'] + _nao_viu(diagnostico))}",
         *([f"*Sem hipótese:* {_limpo(investigacao.falha)}"] if investigacao and investigacao.falha else []),
         *([f":warning: {aviso}"] if aviso else []),
@@ -208,6 +211,25 @@ def _cluster(alerta, fatos):
     return linhas + [
         f"• {e['vezes']}x {e['objeto']}: {e['motivo']}, {_limpo(e['texto'])}" for e in fatos["eventos"] or []
     ]
+
+
+def _mudancas(alerta, fatos, agora):
+    mudancas, terraform = fatos["mudancas"], fatos["terraform"]
+    linhas = [(m["quando"], f"{m['repositorio']}: {_limpo(m['titulo'])}") for m in mudancas or []]
+    linhas += [(t["comecou"], f"Terraform, {_limpo(t['nome'])}: {_fim(t, agora)}") for t in terraform or []]
+    if not linhas:
+        # Só diz que nada mudou quando viu os dois.
+        return [] if None in (mudancas, terraform) else ["*Mudanças:* nenhuma desde 1 h antes do alerta"]
+    linhas = [f"• {_desde(datetime.fromisoformat(quando), agora)}, {texto}" for quando, texto in sorted(linhas)]
+    antes = [f"• e mais {len(linhas) - MAX_MUDANCAS} antes destas"] if len(linhas) > MAX_MUDANCAS else []
+    return ["*Mudanças, desde 1 h antes do alerta:*", *antes, *linhas[-MAX_MUDANCAS:]]
+
+
+def _fim(execucao, agora):
+    if not execucao["terminou"]:
+        return "ainda não terminou"
+    resultado = RESULTADO.get(execucao["resultado"], execucao["resultado"])
+    return f"{resultado} às {_desde(datetime.fromisoformat(execucao['terminou']), agora)}"
 
 
 def _limpo(texto):

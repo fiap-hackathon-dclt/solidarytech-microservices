@@ -233,8 +233,11 @@ def test_etapa_sem_a_de_cima_nao_some(fontes):
     assert "ngo-service GET /ngos" in buscar_traces(fontes)[1]
 
 
-def test_sem_trace_a_resposta_diz_isso(fontes):
-    assert buscar_traces(fontes)[1] == "Nenhum trace no período."
+@pytest.mark.parametrize(
+    ("so_erros", "resposta"), [(False, "Nenhum trace no período."), (True, "Nenhum trace com falha no período.")]
+)
+def test_sem_trace_a_resposta_diz_o_que_foi_buscado(fontes, so_erros, resposta):
+    assert buscar_traces(fontes, so_erros=so_erros)[1] == resposta
 
 
 def test_corte_de_etapas_e_avisado(fontes):
@@ -263,4 +266,47 @@ def test_traces_so_dos_nossos_servicos(fontes):
     _, texto, falha = buscar_traces(fontes, servico="* OR service:x")
 
     assert texto == "" and "não existe" in falha
+    assert fontes.pedidos == []
+
+
+def ver_mudanca(fontes, **mudancas):
+    pedido = {"repositorio": "solidarytech-iac", "versao": "247f0a8", "arquivo": "", **mudancas}
+    return fazer(fontes, "ver_mudanca", **pedido)
+
+
+def test_mudanca_mostra_as_linhas_com_a_documentacao_por_ultimo(fontes):
+    fontes.aberta["arquivos"] = [
+        {"nome": "README.md", "mais": 1, "menos": 1, "diff": "+doc"},
+        {"nome": "infra/iam.tf", "mais": 9, "menos": 2, "diff": "+dynamodb:Query"},
+        {"nome": "logo.png", "mais": 0, "menos": 0, "diff": ""},
+    ]
+
+    fonte, texto, falha = ver_mudanca(fontes)
+
+    assert (fonte, falha) == ("GitHub", "")
+    assert texto == (
+        "24/12 19h09:45 Índice (PR #30)\nArquivos: README.md (+1 -1), infra/iam.tf (+9 -2), logo.png (+0 -0)\n"
+        "\ninfra/iam.tf\n+dynamodb:Query\n\nlogo.png\nsem linhas para mostrar\n\nREADME.md\n+doc"
+    )
+    assert fontes.pedidos == [("solidarytech-iac", "247f0a8")]
+
+
+def test_mudanca_de_um_arquivo_so_ainda_lista_os_outros(fontes):
+    fontes.aberta["arquivos"] = [{"nome": n, "mais": 1, "menos": 0, "diff": f"+em {n}"} for n in ("a.tf", "b.tf")]
+
+    texto = ver_mudanca(fontes, arquivo="b.tf")[1]
+
+    assert "a.tf (+1 -0)" in texto and "+em b.tf" in texto and "+em a.tf" not in texto
+
+
+@pytest.mark.parametrize("versao", ["main", "", "247f0a", "247f0a8/../../x", "247f0a8?a=b", "a" * 41, "247f0a8\n"])
+def test_so_codigo_de_commit_entra_no_endereco(fontes, versao):
+    _, texto, falha = ver_mudanca(fontes, versao=versao)
+
+    assert texto == "" and "código do commit" in falha
+    assert fontes.pedidos == []
+
+
+def test_mudanca_so_dos_nossos_repositorios(fontes):
+    assert "não existe" in ver_mudanca(fontes, repositorio="../outra-org/repo")[2]
     assert fontes.pedidos == []

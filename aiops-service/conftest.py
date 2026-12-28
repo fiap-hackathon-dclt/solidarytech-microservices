@@ -77,6 +77,9 @@ class FontesFalsas:
         self.etapas_agora = [etapa_medida()]
         self.etapas_antes = [etapa_medida()]
         self.achados = {}
+        self.entraram = []
+        self.execucoes = []
+        self.aberta = {"versao": "247f0a8", "quando": "2026-12-24T22:09:45Z", "titulo": "Índice (PR #30)", "arquivos": []}
         self.resultado = []
         self.pedidos = []
         self.periodos = []
@@ -108,6 +111,18 @@ class FontesFalsas:
     def traces(self, servico, desde, ate, so_erros):
         self.pedidos.append((servico, so_erros, AGORA - desde, AGORA - ate))
         return self._responder("datadog", self.achados)
+
+    def mudancas(self, desde):
+        assert desde == INICIO - timedelta(hours=1)
+        return self._responder("github", self.entraram)
+
+    def terraform(self, desde):
+        assert desde == INICIO - timedelta(hours=1)
+        return self._responder("github", self.execucoes)
+
+    def mudanca(self, repositorio, versao):
+        self.pedidos.append((repositorio, versao))
+        return self._responder("github", self.aberta)
 
     def cluster(self, caminho):
         tipo = caminho.partition("?")[0].rpartition("/")[2]

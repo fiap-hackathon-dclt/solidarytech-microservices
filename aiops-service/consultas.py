@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
-from fontes import LIMITE_DE_LINHAS, MAX_ETAPAS, FonteFora
+from fontes import LIMITE_DE_LINHAS, MAX_ETAPAS, REPOSITORIOS, FonteFora
 from memoria import BRASILIA
 from perguntas import SERVICOS, agrupar
 
@@ -15,6 +15,7 @@ MAX_SERIES = 20
 PONTOS = 12
 MAX_MOTIVO = 500
 UM_DIA = 24 * 60
+COMMIT = re.compile(r"[0-9a-f]{7,40}")
 EM_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)")
 # Iguais em todas as séries, ou códigos longos que o pod já identifica.
 RUIDO = {"cluster", "tenant_id", "prometheus", "endpoint", "id", "uid", "metrics_path"}
@@ -79,6 +80,13 @@ FERRAMENTAS = [
         tipo={"type": "string", "enum": ["deployments", "pods", "eventos"]},
         nome={"type": "string", "description": "Começo do nome do objeto. Vazio traz todos."},
     ),
+    ferramenta(
+        "ver_mudanca",
+        "Abre uma mudança que entrou na main: os arquivos e as linhas alteradas.",
+        repositorio={"type": "string", "enum": list(REPOSITORIOS)},
+        versao={"type": "string", "description": "O código do commit, de 7 a 40 letras e números."},
+        arquivo={"type": "string", "description": "Só arquivos com este texto no caminho. Vazio traz todos."},
+    ),
 ]
 
 
@@ -92,6 +100,7 @@ class Consultas:
             "buscar_logs": ("Loki", self._logs),
             "buscar_traces": ("Datadog", self._traces),
             "ver_cluster": ("cluster", self._cluster),
+            "ver_mudanca": ("GitHub", self._mudanca),
         }
 
     def fazer(self, nome, argumentos):
@@ -152,7 +161,7 @@ class Consultas:
         desde, ate = self._periodo(servico, inicio_min, fim_min)
         traces = self._fontes.traces(servico, desde, ate, so_erros)
         if not traces:
-            return "Nenhum trace no período."
+            return f"Nenhum trace {'com falha ' if so_erros else ''}no período."
         achados = [_trace(id, etapas) for id, etapas in traces.items()]
         if sum(map(len, traces.values())) >= MAX_ETAPAS:
             achados.insert(0, f"[cortado: só as {MAX_ETAPAS} primeiras etapas. Estes traces podem estar incompletos]")
@@ -169,6 +178,22 @@ class Consultas:
         if tipo == "eventos":
             achados.sort(key=lambda evento: evento["quando"], reverse=True)
         return "\n".join(json.dumps(a, ensure_ascii=False) for a in achados) or "Nada encontrado."
+
+    def _mudanca(self, repositorio, versao, arquivo):
+        if repositorio not in REPOSITORIOS:
+            raise ValueError(f"repositório {repositorio} não existe")
+        # O texto entra no endereço do pedido: sem isto, ela poderia pedir outra página do GitHub.
+        if not COMMIT.fullmatch(versao):
+            raise ValueError("versao é o código do commit, de 7 a 40 letras e números")
+        mudanca = self._fontes.mudanca(repositorio, versao)
+        nomes = ", ".join(f"{a['nome']} (+{a['mais']} -{a['menos']})" for a in mudanca["arquivos"])
+        achados = [a for a in mudanca["arquivos"] if arquivo in a["nome"]]
+        # Se for preciso cortar, que seja a documentação.
+        achados.sort(key=lambda a: a["nome"].endswith(".md"))
+        return "\n".join(
+            [f"{mudanca['quando']} {mudanca['titulo']}", f"Arquivos: {nomes}"]
+            + [f"\n{a['nome']}\n{a['diff'] or 'sem linhas para mostrar'}" for a in achados]
+        )
 
 
 def em_brasilia(texto):

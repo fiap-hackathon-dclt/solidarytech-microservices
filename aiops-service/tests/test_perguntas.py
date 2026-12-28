@@ -72,11 +72,11 @@ def test_uma_fonte_fora_nao_derruba_as_outras(alerta, fontes):
 
 def test_todas_as_fontes_fora_ainda_devolve_o_que_faltou(alerta, fontes):
     fora = FonteFora("sem conexão")
-    fontes.fora = dict.fromkeys(("thanos", "datadog", "loki", "deployments", "pods", "events"), fora)
+    fontes.fora = dict.fromkeys(("thanos", "datadog", "loki", "deployments", "pods", "events", "github"), fora)
 
     fatos = fazer(alerta, fontes)
 
-    assert len(fatos["nao_vi"]) == 9
+    assert len(fatos["nao_vi"]) == 11
     assert all(p["falha"] == "sem conexão" for p in fatos["passos"])
 
 
