@@ -1,0 +1,117 @@
+import re
+
+from fontes import FonteFora
+
+SERVICOS_NO_GIT = "solidarytech-microservices"
+CAMINHO_CRITICO = "donation-service"
+PROMOCAO = re.compile(r"chore: promote (\S+) to ([0-9a-f]{7})")
+NUMERO = re.compile(r"\(PR #(\d+)\)")
+DEPENDENCIA = re.compile(r"(?:^|/)(?:go\.mod|requirements\.txt|docker-compose\.yml)$")
+TESTE = re.compile(r"(?:^|[/_])(?:conf)?tests?[/_.]")
+SEM_CODIGO = re.compile(r"\.md$|(?:^|/)go\.sum$|\.lock\.hcl$")
+MAX_PRS = 3
+MAX_LETRAS = 4000
+# Com 4.000, 4 em cada 10 PRs perdiam parte do código.
+MAX_LETRAS_DO_PR = 12000
+NENHUM = {"abertos": [], "sobraram": 0}
+
+
+def abrir(fontes, mudancas, deployments, servico):
+    """Abre as mudanças que a IA é obrigada a avaliar. Escolher é do código: por conta própria, ela às vezes não abria nenhuma."""
+    escolhidos, sobraram = _escolher(mudancas, deployments, servico)
+    abertos, falha = [], ""
+    for pr in escolhidos:
+        mudanca = {}
+        # Se o GitHub recusou um, insistir nos outros só gastaria o tempo da análise.
+        if not falha:
+            try:
+                mudanca = fontes.abrir(pr["repositorio"], pr["versao"])
+            except FonteFora as erro:
+                falha = str(erro)
+        linhas = cortar(em_texto(mudanca), MAX_LETRAS_DO_PR) if mudanca else ""
+        lido = {"titulo": mudanca.get("titulo", pr["titulo"]), "em_parte": bool(mudanca) and _faltou_codigo(mudanca)}
+        abertos.append({**pr, **lido, "linhas": linhas, "falha": falha})
+    return {"abertos": abertos, "sobraram": sobraram}
+
+
+def _escolher(mudancas, deployments, servico):
+    promocoes = [PROMOCAO.match(m["titulo"]) for m in mudancas]
+    # O próprio auxiliar não mexe nas doações.
+    donos = {}
+    for dono, versao in (p.groups() for p in promocoes if p and p[1] != "aiops-service"):
+        donos[versao] = donos.get(versao, "") + dono
+    do_auxiliar = {p[2] for p in promocoes if p} - donos.keys()
+
+    do_alerta, outros, carona = {}, {}, None
+    for m, promocao in zip(reversed(mudancas), reversed(promocoes), strict=True):
+        repositorio, versao = m["repositorio"], m["versao"]
+        if promocao:
+            repositorio, versao = SERVICOS_NO_GIT, promocao[2]
+        if versao in do_auxiliar:
+            continue
+        lista = do_alerta if servico.removesuffix("-service") in donos.get(versao, m["titulo"]) else outros
+        if repositorio == SERVICOS_NO_GIT and versao not in donos:
+            # Um merge no código só chega ao cluster promovido, ou de carona na promoção de um mais novo.
+            if carona is None:
+                continue
+            lista = carona
+        elif not promocao and versao in donos:
+            carona = lista
+        lista[versao] = repositorio
+    achados = {**outros, **do_alerta}
+    ordem = [*do_alerta, *(versao for versao in outros if versao not in do_alerta)][:MAX_PRS]
+    # Mesmo antiga: ligar uma opção hoje pode acordar um defeito que entrou dias antes.
+    no_ar = (deployments.get(servico) or deployments.get(CAMINHO_CRITICO) or {}).get("versao")
+    if no_ar and no_ar not in ordem:
+        ordem.append(no_ar)
+    titulos = {m["versao"]: m["titulo"] for m in mudancas}
+    escolhidos = [
+        {"repositorio": achados.get(v, SERVICOS_NO_GIT), "versao": v, "titulo": titulos.get(v, ""), "no_ar": v == no_ar} for v in ordem
+    ]
+    return escolhidos, len(achados.keys() - set(ordem))
+
+
+def em_texto(mudanca, arquivo=""):
+    # Se for preciso cortar, o código fica.
+    achados = sorted((a for a in mudanca["arquivos"] if arquivo in a["nome"]), key=_por_ultimo)
+    return "\n".join([_cabecalho(mudanca), *(_bloco(a) for a in achados)])
+
+
+def _cabecalho(mudanca):
+    nomes = ", ".join(f"{a['nome']} (+{a['mais']} -{a['menos']})" for a in mudanca["arquivos"])
+    return f"{mudanca['quando']} {mudanca['titulo']}\nArquivos: {nomes}"
+
+
+def _bloco(arquivo):
+    return f"\n{arquivo['nome']}\n{arquivo['diff'] or 'sem linhas para mostrar'}"
+
+
+def _por_ultimo(arquivo):
+    nome = arquivo["nome"]
+    if SEM_CODIGO.search(nome):
+        return 3
+    return 2 if TESTE.search(nome) else int(bool(DEPENDENCIA.search(nome)))
+
+
+def _faltou_codigo(mudanca):
+    codigo = [a for a in mudanca["arquivos"] if _por_ultimo(a) < 2]
+    # O GitHub não manda as linhas de um arquivo grande demais.
+    sem_linhas = any(a["mais"] + a["menos"] and not a["diff"] for a in codigo)
+    return sem_linhas or len("\n".join([_cabecalho(mudanca), *(_bloco(a) for a in codigo)])) > MAX_LETRAS_DO_PR
+
+
+def cortar(texto, limite=MAX_LETRAS):
+    if len(texto) <= limite:
+        return texto
+    return texto[:limite] + f"\n[cortado: {limite} de {len(texto)} letras. Peça algo mais específico]"
+
+
+def nome(pr):
+    # O do merge é o último: um título pode citar outro PR.
+    numeros = NUMERO.findall(pr["titulo"])
+    return f"PR #{numeros[-1]} do {pr['repositorio']}" if numeros else f"commit {pr['versao']} do {pr['repositorio']}"
+
+
+def citados(texto):
+    """Os números de PR que aparecem num texto."""
+    return set(re.findall(r"(?i)(?:#|\bPR\s+|\bpull request\s+)#?(\d+)", texto))

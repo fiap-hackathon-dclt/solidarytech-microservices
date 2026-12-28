@@ -4,6 +4,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta
 
+import prs
 from aws import BANCOS, RECURSOS, de_automacao
 from fontes import LIMITE_DE_LINHAS, FonteFora
 
@@ -27,6 +28,7 @@ MAX_DE_PESSOA = 20
 def fazer(alerta, fontes, agora):
     desde = agora - UMA_HORA
     antes = alerta.inicio - UMA_HORA
+    fatos = {"passos": [], "nao_vi": []}
     roteiro = {
         "servicos_agora": ("Thanos", lambda: _servicos(fontes, agora)),
         "servicos_antes": ("Thanos, 1 h antes do alerta", lambda: _servicos(fontes, antes)),
@@ -38,11 +40,11 @@ def fazer(alerta, fontes, agora):
         "eventos": ("cluster, eventos", lambda: _eventos(fontes, desde)),
         "mudancas": ("GitHub, mudanças", lambda: fontes.mudancas(antes)),
         "terraform": ("GitHub, Terraform", lambda: fontes.terraform(antes)),
+        "prs": ("GitHub, PRs", lambda: _prs(fontes, fatos, alerta.servico)),
         "mudancas_aws": ("AWS, mudanças", lambda: _mudancas_aws(fontes, antes)),
         "bancos": ("AWS, estado dos bancos", lambda: _bancos(fontes)),
         "medidas_aws": ("AWS, bancos e filas", lambda: _medidas_aws(fontes, antes, alerta.inicio, agora)),
     }
-    fatos = {"passos": [], "nao_vi": []}
     for pergunta, (fonte, responder) in roteiro.items():
         comeco = time.monotonic()
         resposta, falha = None, ""
@@ -65,6 +67,10 @@ def fazer(alerta, fontes, agora):
                 "duracao_ms": round((time.monotonic() - comeco) * 1000),
             }
         )
+    fatos["prs"] = fatos["prs"] or prs.NENHUM
+    if fatos["mudancas"] is not None:
+        # A falha se repete em todos os que vieram depois dela, e a da lista já saiu: basta uma.
+        fatos["nao_vi"] += {f"GitHub, PR sem abrir: {pr['falha']}" for pr in fatos["prs"]["abertos"] if pr["falha"]}
     fatos["nao_vi"] += _lacunas_da_aws(fatos)
     for servico, medida in (fatos["servicos_agora"] or {}).items():
         if medida is None:
@@ -120,13 +126,19 @@ def _deployments(fontes, desde):
         # Muda a cada versão, inclusive num rollback, e não muda quando um pod reinicia.
         mudou = condicoes.get("Progressing", {}).get("lastUpdateTime")
         recente = mudou is not None and _hora(mudou) >= desde
-        imagem = item["spec"]["template"]["spec"]["containers"][0]["image"]
+        versao = item["spec"]["template"]["spec"]["containers"][0]["image"].rpartition(":")[2][:7]
         resposta[item["metadata"]["name"]] = {
             "prontos": item["status"].get("readyReplicas", 0),
             "esperados": item["spec"]["replicas"],
-            "deploy": {"quando": mudou, "versao": imagem.rpartition(":")[2][:7]} if recente else None,
+            "versao": versao,
+            "deploy": {"quando": mudou, "versao": versao} if recente else None,
         }
     return resposta
+
+
+def _prs(fontes, fatos, servico):
+    # Sem a lista, ainda dá para abrir a versão que está no cluster.
+    return prs.abrir(fontes, fatos["mudancas"] or [], fatos["deployments"] or {}, servico)
 
 
 def _pods(fontes, desde):

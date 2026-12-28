@@ -5,7 +5,7 @@ import pytest
 import investigacao
 import perguntas
 from conftest import AGORA, DIAGNOSTICO, ModeloFalso, entregar, mudanca_aws, pedir
-from consultas import Consultas
+from consultas import FERRAMENTAS, Consultas
 from fontes import TEMPO_LIMITE, FonteFora
 from instrucoes import INSTRUCOES
 from investigacao import ALARME_FALSO, ENTREGA, RESERVA_S, SEM_HIPOTESE, investigar
@@ -222,3 +222,223 @@ def test_nome_de_recurso_nao_fecha_o_bloco_de_dados(alerta, fontes):
     comeco = investigacao._comeco(alerta, perguntas.fazer(alerta, fontes, AGORA))
 
     assert comeco.count("</dados>") == 1 and comeco.endswith("\n</dados>")
+
+
+GITOPS = {"repositorio": "solidarytech-gitops", "versao": "aaaaaaa", "quando": "2026-12-28T18:00:00Z", "titulo": "feat: limite (PR #1)"}
+IAC = {**GITOPS, "repositorio": "solidarytech-iac", "versao": "bbbbbbb", "titulo": "fix: role (PR #2)"}
+
+
+def opina(versao="aaaaaaa", parecer="causa", motivo="muda o limite"):
+    return {"versao": versao, "parecer": parecer, "motivo": motivo}
+
+
+def vereditos(feita):
+    return [(pr["versao"], pr["parecer"], pr["motivo"]) for pr in feita.diagnostico["prs"]]
+
+
+def test_as_linhas_dos_prs_chegam_sem_ela_pedir(rodar, fontes):
+    fontes.entraram = [GITOPS]
+    modelo = ModeloFalso(entregar(prs=[opina()]))
+
+    feita = rodar(modelo)
+
+    assert "+ linha de aaaaaaa" in modelo.conversas[0][0]["content"] and not feita.passos
+    assert vereditos(feita) == [("aaaaaaa", "causa", "muda o limite")]
+
+
+def test_parecer_que_falta_e_cobrado_uma_vez(rodar, fontes):
+    fontes.entraram = [IAC, GITOPS]
+    modelo = ModeloFalso([PODS, *entregar(prs=[opina()])], entregar(prs=[opina(), opina("bbbbbbb", "sem_relacao", "só a role")]))
+
+    feita = rodar(modelo)
+
+    cobranca = modelo.conversas[1][-1]["output"]
+    assert "Faltou o parecer de bbbbbbb." in cobranca and len(feita.passos) == 1
+    assert vereditos(feita) == [("aaaaaaa", "causa", "muda o limite"), ("bbbbbbb", "sem_relacao", "só a role")]
+
+
+@pytest.mark.parametrize(
+    "depois", [entregar(hipotese="segunda"), SemTempo("x"), IaFora("x"), [{"type": "message", "content": []}]], ids=lambda d: type(d).__name__
+)
+def test_insistir_sem_o_parecer_ainda_entrega_o_diagnostico(rodar, fontes, depois):
+    fontes.entraram = [GITOPS]
+    modelo = ModeloFalso(entregar(hipotese="primeira"), depois)
+
+    feita = rodar(modelo)
+
+    assert vereditos(feita) == [("aaaaaaa", "nao_analisado", "")] and len(modelo.conversas) == 2
+    assert feita.diagnostico["hipotese"] == ("segunda" if depois == entregar(hipotese="segunda") else "primeira")
+
+
+def test_no_fim_do_tempo_nao_ha_cobranca(rodar, fontes):
+    fontes.entraram = [GITOPS]
+    modelo = ModeloFalso(entregar())
+
+    assert vereditos(rodar(modelo, segundos=RESERVA_S - 1)) == [("aaaaaaa", "nao_analisado", "")]
+    assert len(modelo.conversas) == 1
+
+
+def test_pr_que_nao_abriu_nao_ganha_parecer_nem_cobranca(rodar, fontes):
+    fontes.entraram, fontes.fora = [GITOPS], {"aaaaaaa": FonteFora("HTTP 403")}
+    modelo = ModeloFalso(entregar(prs=[opina()]))
+
+    feita = rodar(modelo)
+
+    assert vereditos(feita) == [("aaaaaaa", "nao_analisado", "HTTP 403")] and len(modelo.conversas) == 1
+    # A lista já dizia o número.
+    assert feita.diagnostico["prs"][0]["nome"] == "PR #1 do solidarytech-gitops"
+
+
+def test_reverter_sai_com_o_nome_dos_fatos_e_nao_com_o_da_ia(rodar, fontes):
+    fontes.entraram = [GITOPS]
+    pedido = {"reverter": "aaaaaaa0123", "recomendacao": "Risco: volta a lentidão.", "correcao": "Corrigir o limite do PR #1."}
+
+    feita = rodar(ModeloFalso(entregar(prs=[opina()], **pedido))).diagnostico
+
+    assert (feita["reverter"], feita["correcao"]) == ("PR #1 do solidarytech-gitops", "Corrigir o limite do PR #1.")
+
+
+@pytest.mark.parametrize(
+    ("mudancas", "motivo"),
+    [
+        ({"reverter": "ccccccc"}, "manda reverter ccccccc"),
+        ({"reverter": "bbbbbbb"}, "não apontou como causa"),
+        ({"recomendacao": "Reverter o PR 99."}, "cita PR que não está nos fatos: 99"),
+        ({"correcao": "Corrigir o #99."}, "cita PR que não está nos fatos: 99"),
+        ({"correcao": "Rode kubectl delete pod."}, "comando ou link"),
+        ({"reverter": "PR #1"}, "manda reverter 1"),
+        ({"reverter": "", "recomendacao": "Risco baixo. Reverter o PR #2 do solidarytech-iac."}, "fala em reverter o PR 2"),
+        ({"reverter": "", "correcao": "Voltar o PR #2 ou o PR #1."}, "fala em reverter o PR 2"),
+        ({"reverter": "", "recomendacao": "Desfaça o PR #2."}, "fala em reverter o PR 2"),
+    ],
+)
+def test_recomendacao_que_nao_bate_com_os_fatos_nao_sai(rodar, fontes, caplog, mudancas, motivo):
+    fontes.entraram = [IAC, GITOPS]
+    pareceres = [opina(), opina("bbbbbbb", "sem_relacao")]
+
+    feita = rodar(ModeloFalso(entregar(prs=pareceres, **{"reverter": "aaaaaaa", **mudancas}))).diagnostico
+
+    assert (feita["reverter"], feita["recomendacao"], feita["correcao"]) == ("", "", "") and motivo in caplog.text
+    assert feita["hipotese"] and feita["confirmar_antes"] and len(feita["prs"]) == 2
+
+
+@pytest.mark.parametrize("confianca", ["baixa", "sem_hipotese", "alarme_falso"])
+def test_sem_confianca_nao_manda_reverter_nem_se_contradiz(rodar, fontes, confianca):
+    fontes.entraram = [GITOPS]
+
+    feita = rodar(ModeloFalso(entregar(confianca=confianca, prs=[opina()], reverter="aaaaaaa", correcao="x"))).diagnostico
+
+    assert (feita["reverter"], feita["correcao"]) == ("", "")
+    # "Não achei a causa" e "PR #1: causa" não cabem na mesma mensagem.
+    assert feita["prs"][0]["parecer"] == ("causa" if confianca == "baixa" else "nao_sei")
+
+
+def test_versao_comprida_vale_e_motivo_enorme_e_cortado(rodar, fontes):
+    fontes.entraram = [GITOPS]
+
+    feita = rodar(ModeloFalso(entregar(prs=[opina("aaaaaaa0123456", "nao_sei", "x" * 900)])))
+
+    assert vereditos(feita) == [("aaaaaaa", "nao_sei", "x" * 200)]
+
+
+def test_parecer_fora_da_lista_vira_nao_analisado(rodar, fontes):
+    fontes.entraram = [GITOPS]
+
+    assert vereditos(rodar(ModeloFalso(entregar(prs=[opina(parecer="talvez")])))) == [("aaaaaaa", "nao_analisado", "")]
+
+
+def test_pode_citar_pr_da_lista_e_o_que_esta_no_ar(rodar, fontes, monkeypatch):
+    fontes.entraram = [{**GITOPS, "versao": f"{n}" * 7, "titulo": f"fix: x (PR #{n})"} for n in range(2, 7)]
+    monkeypatch.setattr(fontes, "abrir", lambda _, versao: {"quando": "", "titulo": f"feat: y (PR #9{versao[0]})", "arquivos": []})
+
+    feita = rodar(ModeloFalso(entregar(recomendacao="Esperar o PR #2 chegar.", correcao="Corrigir o limite do PR #96.")))
+
+    assert (feita.diagnostico["recomendacao"], feita.diagnostico["correcao"]) == ("Esperar o PR #2 chegar.", "Corrigir o limite do PR #96.")
+
+
+@pytest.mark.parametrize("campo", ["reverter", "correcao"])
+def test_campo_novo_fora_do_formato_nao_passa(rodar, campo):
+    assert "fora do formato" in rodar(ModeloFalso(entregar(**{campo: None}))).falha
+
+
+@pytest.mark.parametrize("vazio", ["", "vazio", "nenhum", "N/A", "-"])
+def test_reverter_sem_versao_vale_como_vazio(rodar, fontes, vazio):
+    fontes.entraram = [GITOPS]
+
+    feita = rodar(ModeloFalso(entregar(prs=[opina()], reverter=vazio))).diagnostico
+
+    assert feita["reverter"] == "" and feita["recomendacao"]
+
+
+def test_reverter_no_texto_vale_para_o_pr_apontado_como_causa(rodar, fontes):
+    fontes.entraram = [IAC, GITOPS]
+    texto = "Reverter o PR #1. Esperar o PR #2 chegar."
+
+    assert rodar(ModeloFalso(entregar(prs=[opina(), opina("bbbbbbb", "sem_relacao")], recomendacao=texto))).diagnostico["recomendacao"] == texto
+
+
+@pytest.mark.parametrize(
+    ("segunda", "hipotese"),
+    [
+        ({"hipotese": " "}, "primeira"),
+        ({"hipotese": "nada", "evidencias": [], "confianca": "sem_hipotese"}, "primeira"),
+        ({"hipotese": None}, "primeira"),
+        ({"hipotese": "segunda", "confianca": "alta"}, "segunda"),
+    ],
+    ids=["só o parecer", "sem evidência", "quebrada", "mudou de ideia"],
+)
+def test_a_segunda_entrega_completa_a_primeira(rodar, fontes, segunda, hipotese):
+    fontes.entraram = [IAC, GITOPS]
+    modelo = ModeloFalso(entregar(hipotese="primeira", confianca="alta", prs=[opina()]), entregar(prs=[opina("bbbbbbb", "sem_relacao", "só a role")], **segunda))
+
+    feita = rodar(modelo)
+
+    assert (feita.diagnostico["hipotese"], feita.diagnostico["confianca"]) == (hipotese, "alta")
+    assert vereditos(feita)[0] == ("aaaaaaa", "causa", "muda o limite")
+    assert vereditos(feita)[1][1] == ("sem_relacao" if segunda["hipotese"] is not None else "nao_analisado")
+
+
+def test_na_volta_ela_pode_rever_um_parecer(rodar, fontes):
+    fontes.entraram = [IAC, GITOPS]
+    revistos = [opina("bbbbbbb", "causa", "tira a permissão"), opina("aaaaaaa", "nao_sei", "mesmo horário")]
+
+    feita = rodar(ModeloFalso(entregar(prs=[opina()]), entregar(prs=revistos)))
+
+    assert vereditos(feita) == [("aaaaaaa", "nao_sei", "mesmo horário"), ("bbbbbbb", "causa", "tira a permissão")]
+
+
+def test_a_segunda_entrega_sem_o_campo_dos_prs_nao_perde_a_primeira(rodar, fontes):
+    fontes.entraram = [GITOPS]
+
+    assert rodar(ModeloFalso(entregar(hipotese="primeira"), [pedir("entregar_diagnostico", hipotese="x")])).diagnostico["hipotese"] == "primeira"
+
+
+def test_pode_citar_o_pr_que_ela_mesma_abriu(rodar, fontes):
+    fontes.aberta = {"quando": "agora", "titulo": "fix: fila (PR #30)", "arquivos": []}
+    abre = pedir("ver_mudanca", repositorio="solidarytech-iac", versao="1234567", arquivo="")
+    texto = "Esperar o PR #30 chegar."
+
+    assert rodar(ModeloFalso([abre], entregar(recomendacao=texto))).diagnostico["recomendacao"] == texto
+
+
+@pytest.mark.parametrize("motivo", ["Rode kubectl delete ns.", "veja https://exemplo.com"])
+def test_motivo_com_comando_ou_link_nao_sai(rodar, fontes, motivo):
+    fontes.entraram = [GITOPS]
+
+    assert vereditos(rodar(ModeloFalso(entregar(prs=[opina(motivo=motivo)])))) == [("aaaaaaa", "causa", "")]
+
+
+def objetos(formato):
+    if isinstance(formato, dict):
+        if formato.get("type") == "object":
+            yield formato
+        for valor in formato.values():
+            yield from objetos(valor)
+
+
+def test_o_formato_segue_o_que_a_openai_exige():
+    # Um objeto fora da regra é recusado, e toda análise sairia sem hipótese.
+    formatos = [objeto for f in [*FERRAMENTAS, ENTREGA] for objeto in objetos(f)]
+
+    assert len(formatos) == len(FERRAMENTAS) + 2 and all(f["strict"] for f in [*FERRAMENTAS, ENTREGA])
+    assert all(f["additionalProperties"] is False and f["required"] == list(f["properties"]) for f in formatos)
