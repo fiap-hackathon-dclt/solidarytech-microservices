@@ -111,6 +111,9 @@ def main():
             os.environ["THANOS_URL"],
             os.environ["LOKI_URL"],
             os.getenv("KUBERNETES_URL", "https://kubernetes.default.svc"),
+            f"https://api.{os.getenv('DD_SITE', 'datadoghq.com')}",
+            # Sem elas o Datadog responde 401, e a análise segue com isso em "não consegui ver".
+            {"DD-API-KEY": os.getenv("DD_API_KEY", ""), "DD-APPLICATION-KEY": os.getenv("DD_APP_KEY", "")},
         ),
         partial(slack.enviar, os.environ["SLACK_WEBHOOK_URL"]),
         _modelo(),

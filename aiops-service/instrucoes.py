@@ -39,7 +39,16 @@ container_cpu_cfs_throttled_periods_total, container_cpu_cfs_periods_total, cont
 kube_pod_container_status_restarts_total, kube_pod_container_resource_limits
 - Das sondas de fora: probe_success, probe_duration_seconds, probe_http_status_code
 
+OS TRACES
+- Uma etapa é o atendimento de um pedido, ou uma chamada ao banco, à fila, ao DynamoDB ou a outro serviço. \
+buscar_traces mostra o caminho do pedido, etapa por etapa, com o motivo da falha.
+- Nos fatos, etapas_agora são os últimos 5 minutos, e etapas_antes, 5 minutos de 1 h antes do alerta. guardadas é \
+quantas ficaram no Datadog, e não o total; falhas e p95_ms saem só delas. Com poucas guardadas, o p95 diz pouco.
+- O trace explica, e não conta. Só parte dos pedidos fica guardada, com preferência para os lentos e os com erro: \
+taxa de erro e volume vêm das métricas.
+- Etapa sem trace não é etapa parada. O último minuto pode ainda não ter chegado.
+
 O QUE VOCÊ NÃO VÊ
-Traces, GitHub, Terraform e AWS: nem a fila, nem os bancos, nem as permissões. \
-Se a pista apontar para lá, diga isso em nao_consegui_ver.
+GitHub, Terraform e AWS. O trace mostra a demora e o erro de uma chamada à fila ou aos bancos, mas não a \
+configuração nem as permissões deles. Se a pista apontar para lá, diga isso em nao_consegui_ver.
 """
