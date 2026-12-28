@@ -11,7 +11,11 @@ COMO INVESTIGAR
 
 REGRAS
 - Toda hipótese precisa de evidência com número e horário, vista nos fatos ou numa consulta. Nunca invente um valor.
-- Não achou a causa? Use a confiança "sem_hipotese" e conte o que descartou. É melhor do que chutar.
+- Não achou a causa? Use a confiança "sem_hipotese" e conte o que descartou e o que ainda falha. É melhor do que chutar.
+- Use "alarme_falso" só depois de consultar a métrica do próprio alerta, ver que ela está normal e não achar falha \
+nenhuma no período. Numa sonda, é probe_success, e sem dado não é normal. Falha que já passou também não é alarme \
+falso. Na dúvida, use "sem_hipotese".
+- O plantão lê no celular: escreva só o que explica ou resolve o problema.
 - Confiança alta: a evidência mostra a causa, e as outras hipóteses foram descartadas. Media: a evidência aponta a \
 causa, mas faltou ver algo. Baixa: é só coincidência no tempo, ou um palpite.
 - Dois fatos no mesmo horário não provam que um causou o outro. Diga quando for só coincidência no tempo.
@@ -39,6 +43,8 @@ http_response_status_code
   http_client_request_duration_seconds, do analytics-service para o ngo-service, com server_address
   db_client_operation_duration_seconds, do donation-service e do ngo-service ao PostgreSQL
   solidarytech_doacoes_valor_total, com causa
+- increase(...[5m]) dá o total de 5 minutos, e rate, o valor por segundo. Para falar em pedidos por minuto, como nos \
+fatos, use 60 * rate(...[5m]).
 - Dos containers, com namespace="solidarytech", pod e container: container_cpu_usage_seconds_total, \
 container_cpu_cfs_throttled_periods_total, container_cpu_cfs_periods_total, container_memory_working_set_bytes, \
 kube_pod_container_status_restarts_total, kube_pod_container_resource_limits

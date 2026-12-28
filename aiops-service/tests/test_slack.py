@@ -26,13 +26,19 @@ def montar(alerta, fontes):
     return slack.montar(alerta, perguntas.fazer(alerta, fontes, AGORA), AGORA)
 
 
+def calmo(alerta, fatos, **mudancas):
+    """A IA respondeu que é alarme falso."""
+    diagnostico = {**DIAGNOSTICO, "confianca": "alarme_falso", "recomendacao": "", **mudancas}
+    return slack.montar(alerta, fatos, AGORA, Investigacao(diagnostico=diagnostico))
+
+
 def test_mensagem_com_tudo_normal(alerta, fontes):
     texto = montar(alerta, fontes)
 
     assert "*donation-service:* 0% de erro (antes 0%), 95 pedidos/min (antes 95), p95 de 6 ms (antes 6 ms)" in texto
     assert "*Vizinhos normais:* ngo, volunteer, analytics" in texto
     assert "*Logs:* nenhum erro na última hora" in texto
-    assert "nenhum deploy na última hora, nenhum reinício" in texto
+    assert "*Mudanças:* nenhuma nos serviços nem pelo Terraform" in texto
     assert texto.endswith("_Quem confirma o diagnóstico é o analista._")
 
 
@@ -51,6 +57,20 @@ def test_servico_do_alerta_vem_primeiro_mesmo_sem_trafego(alerta, fontes):
     linhas = montar(alerta, fontes).splitlines()
 
     assert linhas[1] == "*donation-service:* nenhum pedido agora"
+
+
+@pytest.mark.parametrize(("agora", "normal"), [(47, False), (48, True)])
+def test_queda_de_trafego_pela_metade_nao_e_normal(agora, normal):
+    medida = {"por_minuto": agora, "erro_pct": 0.0, "p95_ms": 6}
+
+    assert slack._normal(medida, {**medida, "por_minuto": 95}) is normal
+
+
+@pytest.mark.parametrize(("confianca", "aparece"), [("alta", True), ("baixa", True), ("sem_hipotese", False), ("alarme_falso", False)])
+def test_evidencia_so_sai_com_hipotese(alerta, fontes, confianca, aparece):
+    texto = calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca=confianca)
+
+    assert ("• 41 erros de conexão desde 14h02" in texto) is aparece
 
 
 def test_fonte_fora_aparece_no_que_nao_consegui_ver(alerta, fontes):
@@ -202,6 +222,28 @@ def test_servico_e_etapa_que_sumiram_aparecem(alerta, fontes):
     ]
 
 
+@pytest.mark.parametrize(("p95_ms", "quantas"), [(108.0, 1), (300.0, 2)])
+def test_etapa_nova_aparece_a_partir_do_aviso_de_latencia(alerta, fontes, p95_ms, quantas):
+    fontes.etapas_agora = [*fontes.etapas_antes, etapa_medida(etapa="SELECT novo", p95_ms=p95_ms, guardadas=1)]
+
+    assert len(etapas(alerta, fontes)) == quantas
+
+
+@pytest.mark.parametrize(("antes", "quantas"), [(27.0, 1), (60.0, 2), (80.0, 1)])
+def test_etapa_so_e_lenta_com_o_dobro_de_antes_e_acima_de_100_ms(alerta, fontes, antes, quantas):
+    fontes.etapas_antes = [etapa_medida(p95_ms=antes)]
+    fontes.etapas_agora = [etapa_medida(p95_ms=90.0 if antes == 27 else 150.0)]
+
+    assert len(etapas(alerta, fontes)) == quantas
+
+
+@pytest.mark.parametrize("pergunta", ["servicos_agora", "servicos_antes", "etapas_agora", "etapas_antes", "logs", "deployments", "pods", "eventos"])
+def test_uma_resposta_que_faltou_nao_quebra_o_alarme_falso(alerta, fontes, pergunta):
+    fatos = perguntas.fazer(alerta, fontes, AGORA) | {pergunta: None}
+
+    assert "*Parece alarme falso.*" in calmo(alerta, fatos)
+
+
 def test_sem_o_antes_a_linha_diz_isso(alerta, fontes):
     fontes.etapas_antes = []
 
@@ -254,8 +296,16 @@ def test_acoes_da_ia_nao_conseguem_chamar_o_canal(alerta, fontes, mudancas):
     assert "&lt;!channel&gt;" in linhas and "<!channel>" not in linhas
 
 
-def mudou(minutos, titulo="fix: x", repositorio="solidarytech-iac"):
-    return {"repositorio": repositorio, "versao": "247f0a8", "quando": _ha(minutos), "titulo": titulo}
+def mudou(minutos, titulo="fix: x", repositorio="solidarytech-iac", versao="247f0a8"):
+    return {"repositorio": repositorio, "versao": versao, "quando": _ha(minutos), "titulo": titulo}
+
+
+def promoveu(minutos, servico="volunteer-service", versao="30d4642"):
+    return mudou(minutos, f"chore: promote {servico} to {versao}", "solidarytech-gitops", "ddddddd")
+
+
+def pods(prontos=1, esperados=1, versao=None):
+    return {"prontos": prontos, "esperados": esperados, "deploy": versao and {"quando": _ha(18), "versao": versao}}
 
 
 def rodou(minutos, resultado="success", terminou=5):
@@ -278,7 +328,7 @@ def mudancas(texto):
 
 
 def test_mudancas_e_terraform_na_ordem_do_relogio(alerta, fontes):
-    fontes.entraram = [mudou(30, "feat: <!channel> (PR #30)"), mudou(20, "chore: promote", "solidarytech-gitops")]
+    fontes.entraram = [mudou(30, "feat: índice (PR #30)"), promoveu(20)]
     fontes.execucoes = [rodou(25), rodou(24, "failure"), rodou(23, "timed_out"), rodou(10, "in_progress", None)]
 
     assert mudancas(montar(alerta, fontes)) == [
@@ -287,7 +337,7 @@ def test_mudancas_e_terraform_na_ordem_do_relogio(alerta, fontes):
         f"• {_as(25)}, Terraform, IaC — Apply: terminou bem às {_as(5)}",
         f"• {_as(24)}, Terraform, IaC — Apply: falhou às {_as(5)}",
         f"• {_as(23)}, Terraform, IaC — Apply: timed_out às {_as(5)}",
-        f"• {_as(20)}, solidarytech-gitops: chore: promote",
+        f"• {_as(20)}, volunteer-service, versão 30d4642 promovida",
         f"• {_as(10)}, Terraform, IaC — Apply: ainda não terminou",
     ]
 
@@ -298,8 +348,103 @@ def test_titulo_de_mudanca_nao_chama_o_canal(alerta, fontes):
     assert mudancas(montar(alerta, fontes))[1] == f"• {_as(30)}, solidarytech-iac: feat: &lt;!channel&gt;"
 
 
-def test_nenhuma_mudanca_e_dito(alerta, fontes):
-    assert "*Mudanças:* nenhuma desde 1 h antes do alerta" in montar(alerta, fontes)
+def test_merge_e_promocao_viram_uma_linha(alerta, fontes):
+    codigo = mudou(30, "fix: lista <!channel> (PR #20)", "solidarytech-microservices", "30d4642")
+    # Um merge que ainda não foi promovido não chegou ao cluster.
+    fontes.entraram = [codigo, mudou(25, "feat: y", "solidarytech-microservices", "aaaaaaa"), promoveu(20)]
+
+    linha = f"• {_as(20)}, volunteer-service, versão 30d4642 promovida: fix: lista &lt;!channel&gt; (PR #20)"
+    assert mudancas(montar(alerta, fontes))[1:] == [linha]
+
+
+def test_versao_do_proprio_auxiliar_fica_de_fora(alerta, fontes):
+    fontes.entraram = [promoveu(20, "aiops-service")]
+
+    assert mudancas(montar(alerta, fontes)) == ["*Mudanças:* nenhuma nos serviços nem pelo Terraform"]
+
+
+def test_promocao_so_diz_que_chegou_quando_o_cluster_confirma(alerta, fontes):
+    # Voltaram para a 30d4642 sem PR: a mais nova foi promovida, mas não é ela que está no ar.
+    fontes.entraram = [promoveu(20, versao="aaaaaaa"), promoveu(25)]
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["deployments"] = {"volunteer-service": pods(versao="30d4642")}
+
+    assert mudancas(slack.montar(alerta, fatos, AGORA))[1:] == [
+        f"• {_as(25)}, volunteer-service, versão 30d4642 promovida, no cluster às {_as(18)}",
+        f"• {_as(20)}, volunteer-service, versão aaaaaaa promovida",
+    ]
+
+
+def test_deploys_sem_promocao_cabem_numa_linha(alerta, fontes):
+    # A promoção do ngo não esconde o deploy do donation na mesma versão, nem o merge esconde a que não foi promovida.
+    codigo = mudou(40, "fix: x", "solidarytech-microservices", "c526a70")
+    fontes.entraram = [codigo, promoveu(30, "ngo-service")]
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["deployments"] = {
+        "volunteer-service": pods(versao="c526a70"),
+        "donation-service": {**pods(versao="30d4642"), "deploy": {"quando": _ha(22), "versao": "30d4642"}},
+    }
+
+    assert mudancas(slack.montar(alerta, fatos, AGORA))[1:] == [
+        f"• {_as(30)}, ngo-service, versão 30d4642 promovida",
+        f"• {_as(22)}, deploy de donation (30d4642), volunteer (c526a70)",
+    ]
+
+
+def test_no_alarme_falso_mudancas_e_avisos_viram_um_resumo(alerta, fontes):
+    fontes.entraram = [mudou(30), promoveu(20)]
+    fontes.execucoes = [rodou(25)]
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["eventos"] = [{"objeto": "ngo-1", "motivo": "Unhealthy", "texto": "x", "vezes": 2}]
+
+    texto = calmo(alerta, fatos)
+
+    assert "*Parece alarme falso.* O banco recusou conexões." in texto
+    assert mudancas(texto) == ["*Mudanças:* 3 verificadas, nenhuma apontada como causa"]
+    assert "*Cluster:* nenhum reinício, 1 aviso do Kubernetes" in texto and "Unhealthy" not in texto
+
+
+def _ngo(**mudancas):
+    return {"servicos_agora": {"ngo-service": {"por_minuto": 95, "erro_pct": 0.0, "p95_ms": 6, **mudancas}}}
+
+
+PROBLEMAS = {
+    "erro": _ngo(erro_pct=3.0),
+    "queda de tráfego": _ngo(por_minuto=40),
+    "lentidão": _ngo(p95_ms=300),
+    "serviço sem pedidos": {"servicos_agora": {"ngo-service": None}},
+    "sem as métricas": {"servicos_agora": None},
+    "terraform que falhou": {"terraform": [rodou(25, "failure")]},
+    "terraform rodando": {"terraform": [rodou(25, "in_progress", None)]},
+    "etapa": {"etapas_agora": [etapa_medida(falhas=1)]},
+    "log": {"logs": {"total": 1, "cortado": False, "grupos": [{"servico": "ngo-service", "vezes": 1, "texto": "x"}]}},
+    "pod reiniciado": {"pods": [{"pod": "ngo-1", "problema": "reiniciou (OOMKilled)"}]},
+    "pod que falta": {"deployments": {"ngo-service": pods(prontos=0)}},
+}
+
+
+@pytest.mark.parametrize("problema", PROBLEMAS.values(), ids=PROBLEMAS)
+def test_com_problema_mudancas_e_avisos_tem_detalhe(alerta, fontes, problema):
+    fontes.entraram = [mudou(30)]
+    fatos = perguntas.fazer(alerta, fontes, AGORA) | problema
+    fatos["eventos"] = [{"objeto": "ngo-1", "motivo": "Unhealthy", "texto": "caiu <!channel>", "vezes": 2}]
+
+    texto = calmo(alerta, fatos)
+
+    assert f"• {_as(30)}, solidarytech-iac: fix: x" in texto and "• 2x ngo-1: Unhealthy, caiu &lt;!channel&gt;" in texto
+
+
+@pytest.mark.parametrize("confianca", ["baixa", "sem_hipotese"])
+def test_so_o_alarme_falso_resume_as_mudancas(alerta, fontes, confianca):
+    fontes.entraram = [mudou(30)]
+
+    assert len(mudancas(calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca=confianca))) == 2
+
+
+def test_vizinho_com_pod_faltando_aparece(alerta, fontes):
+    fatos = perguntas.fazer(alerta, fontes, AGORA) | {"deployments": {"ngo-service": pods(prontos=0)}}
+
+    assert "*Cluster:* ngo com 0 de 1 pods prontos" in slack.montar(alerta, fatos, AGORA)
 
 
 def test_sem_ver_o_github_nao_diz_que_nada_mudou(alerta, fontes):
@@ -317,3 +462,11 @@ def test_vendo_so_metade_do_github_nao_diz_que_nada_mudou(alerta, fontes, visto)
     fatos[visto] = None
 
     assert "*Mudanças" not in slack.montar(alerta, fatos, AGORA)
+
+
+@pytest.mark.parametrize("fora", [("mudancas",), ("terraform",), ("mudancas", "terraform")])
+def test_deploy_visto_no_cluster_sai_mesmo_sem_o_github(alerta, fontes, fora):
+    fatos = perguntas.fazer(alerta, fontes, AGORA) | dict.fromkeys(fora)
+    fatos["deployments"] = {"donation-service": pods(versao="abc1234")}
+
+    assert mudancas(calmo(alerta, fatos))[1:] == [f"• {_as(18)}, deploy de donation (abc1234)"]

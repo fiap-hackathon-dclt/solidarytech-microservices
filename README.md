@@ -46,6 +46,8 @@ Os limites de cada análise ([ADR 0103](https://github.com/fiap-hackathon-dclt/.
 - **A recomendação é um palpite, e não a resposta.** Ela só sai com confiança alta ou média, depois do que confirmar. Com comando ou link, o código a descarta: a correção vai por PR
 - **A partir de US$ 4 gastos,** cada mensagem traz um aviso. O total fica na tabela `SolidaryTechAIOps`
 
+A mensagem traz uma linha por assunto. Os avisos do cluster e a lista de mudanças só viram um resumo quando a IA diz que é alarme falso e o código também não vê problema. As evidências saem com uma hipótese. Cada passo da análise fica 30 dias na tabela `SolidaryTechAIOps`.
+
 Se a IA falhar, faltar a chave ou estourar o tempo, a mensagem sai só com os fatos e diz o motivo.
 
 ## API
