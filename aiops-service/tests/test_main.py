@@ -20,7 +20,7 @@ def test_alerta_novo_vai_ao_slack_grava_e_apaga(fila, memoria, fontes, slack, ta
 
     slack.assert_called_once()
     assert "não dá para doar" in slack.call_args.args[0]
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 10
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 13
     assert len(tabela.do_tipo("MES#")) == 1
     fila.apagar.assert_called_once()
 
@@ -142,7 +142,7 @@ def test_com_a_ia_sai_uma_mensagem_so_com_a_hipotese(fila, memoria, fontes, slac
     texto = slack.call_args.args[0]
     assert texto.index("*Hipótese* (confiança média)") < texto.index("*Fatos*") < texto.index("*Cluster:*")
     assert "o banco, na AWS" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 11
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 14
     assert tabela.do_tipo("MES#")[0]["custo_usd"] == modelo.gasto
 
 
@@ -189,7 +189,7 @@ def test_sem_a_chave_seguem_os_fatos_com_o_motivo(fila, memoria, fontes, slack, 
 
     texto = slack.call_args.args[0]
     assert texto.startswith("*Fatos:") and "*Sem hipótese:* a chave da OpenAI não está cadastrada" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 10
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 13
 
 
 @pytest.mark.parametrize(
@@ -259,6 +259,7 @@ def test_no_pior_caso_o_aviso_sai_antes_do_fim_do_job(fila, memoria, fontes, sla
 
     fontes.metricas = fontes.logs = fontes.series = fontes.cluster = muda
     fontes.etapas = fontes.traces = datadog_mudo
+    fontes.aws.mudancas = fontes.aws.estado_do_banco = fontes.aws.medidas = muda
     traces = pedir("buscar_traces", servico="ngo-service", inicio_min=60, fim_min=0, so_erros=False)
     modelo = ModeloFalso([traces] * 9, SemTempo("a OpenAI não respondeu a tempo"))
     original = modelo.pedir
@@ -355,4 +356,31 @@ def test_github_fora_nao_segura_o_slack(fila, memoria, fontes, slack, motivo):
     processar(fila, memoria, fontes, slack, SEM_IA)
 
     assert "GitHub, mudanças: " in slack.call_args.args[0]
+    fila.apagar.assert_called_once()
+
+
+def test_cada_cliente_da_aws_no_seu_lugar_e_com_limite(abrir_fontes):
+    modulo.boto3.client.side_effect = lambda nome, **_: nome
+
+    main()
+
+    aws = abrir_fontes.call_args.args[6]
+    assert (aws._cloudtrail, aws._cloudwatch, aws._rds) == ("cloudtrail", "cloudwatch", "rds")
+
+    abertos = {chamada.args[0]: chamada.kwargs for chamada in modulo.boto3.client.call_args_list}
+    assert set(abertos) == {"sqs", "cloudtrail", "cloudwatch", "rds"}
+    assert abertos["cloudwatch"]["config"] is abertos["rds"]["config"] is modulo.TABELA
+    trilha = abertos["cloudtrail"]["config"]
+    assert (trilha.connect_timeout, trilha.read_timeout) == (5, 5)
+    assert trilha.retries == {"total_max_attempts": 8, "mode": "standard"}
+
+
+@pytest.mark.parametrize("motivo", [FonteFora("AccessDenied"), KeyError("Events")])
+def test_aws_fora_nao_segura_o_slack(fila, memoria, fontes, slack, motivo):
+    fontes.fora = dict.fromkeys(("cloudtrail", "rds", "cloudwatch"), motivo)
+
+    processar(fila, memoria, fontes, slack, SEM_IA)
+
+    texto = slack.call_args.args[0]
+    assert all(f"AWS, {nome}: " in texto for nome in ("mudanças", "estado dos bancos", "bancos e filas"))
     fila.apagar.assert_called_once()

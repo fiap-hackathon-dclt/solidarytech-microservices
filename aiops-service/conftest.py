@@ -10,6 +10,7 @@ from botocore.exceptions import ClientError
 
 import perguntas
 from alerta import traduzir
+from aws import MEDIDAS, RECURSOS
 from fila import Mensagem
 from memoria import PODE_RESERVAR, Memoria
 from modelo import SemModelo
@@ -66,6 +67,61 @@ def etapa_medida(servico="donation-service", etapa="SQS/SendMessage", falhas=0, 
     return {"servico": servico, "etapa": etapa, "guardadas": guardadas, "falhas": falhas, "p95_ms": p95_ms}
 
 
+NORMAIS = {
+    "cpu_pct": 3.2,
+    "conexoes": 4.0,
+    "disco_livre_gb": 18.4,
+    "memoria_livre_mb": 145.0,
+    "esperando": 0.0,
+    "mais_antiga_min": 0.0,
+}
+
+
+class AwsFalsa:
+    """Nada mudou, e os bancos e as filas estão normais."""
+
+    def __init__(self, responder):
+        self._responder = responder
+        self.entraram, self.faltou, self.pedidos = [], "", []
+        self.estados = {"banco do donation": "available", "banco do ngo": "available"}
+        self.series = {}
+        self.aberta = mudanca_aws()
+
+    def mudancas(self, desde):
+        assert desde == INICIO - timedelta(hours=1)
+        return self._responder("cloudtrail", (self.entraram, self.faltou))
+
+    def mudanca(self, id):
+        self.pedidos.append(id)
+        return self._responder("cloudtrail", {**self.aberta, "pedido": '{"policyDocument": "dynamodb:Query"}'})
+
+    def estado_do_banco(self, recurso):
+        return self._responder("rds", self._responder(recurso, self.estados[recurso]))
+
+    def medidas(self, recursos, desde, ate, periodo_s):
+        self.pedidos.append((recursos, desde, ate, periodo_s))
+        return self._responder("cloudwatch", {recurso: self._series(recurso) for recurso in recursos})
+
+    def _series(self, recurso):
+        # Como na AWS: a medida que não veio aparece vazia.
+        medidas = MEDIDAS[RECURSOS[recurso][0]]
+        normais = {m: [(AGORA - timedelta(minutes=minutos), NORMAIS[m]) for minutos in (80, 5)] for m in medidas}
+        return {m: [] for m in medidas} | self.series.get(recurso, normais)
+
+
+def mudanca_aws(minutos=20, **campos):
+    return {
+        "id": "0a1b2c3d-0000-4000-8000-00000000000a",
+        "quando": (AGORA - timedelta(minutes=minutos)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "servico": "iam",
+        "acao": "PutRolePolicy",
+        "recurso": "role-eks-volunteer",
+        "quem": "um usuário da conta",
+        "falha": "",
+        **campos,
+    }
+
+
 class FontesFalsas:
     """Tudo normal; cada teste troca só a resposta que interessa."""
 
@@ -85,6 +141,7 @@ class FontesFalsas:
         self.periodos = []
         self.objetos = {"deployments": [], "pods": [], "events": []}
         self.fora = {}
+        self.aws = AwsFalsa(self._responder)
 
     def _responder(self, fonte, resposta):
         if fonte in self.fora:

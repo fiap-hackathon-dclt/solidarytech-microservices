@@ -3,12 +3,13 @@ import logging
 import re
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from http.client import HTTPException, InvalidURL
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from aws import DO_CLUSTER, DO_TERRAFORM, RECURSOS, de_automacao
 from memoria import BRASILIA
 from prazo import com_prazo
 
@@ -22,7 +23,22 @@ MAX_ETAPAS = 5
 # Etapa rara some sozinha: sem isto, viraria alarme falso.
 MIN_PARA_SUMIR = 10
 MAX_MUDANCAS = 5
+MAX_ACOES = 4
+APAGA = re.compile(r"^(?:Delete|Remove|Revoke|Detach|Terminate|Stop|Disable|Schedule\w*Deletion)")
+# O que o CloudTrail leva para mostrar uma mudança.
+ATRASO_DA_AWS = timedelta(minutes=5)
 PROMOCAO = re.compile(r"chore: promote (\S+) to ([0-9a-f]{7})")
+# O banco segue atendendo enquanto faz o backup do dia.
+BANCO_NO_AR = ("available", "backing-up")
+FILA_DE_FALHAS = "fila de falhas"
+FRASES = {
+    "cpu_pct": "CPU de {}%",
+    "conexoes": "{} conexões",
+    "disco_livre_gb": "{} GB livres",
+    "memoria_livre_mb": "{} MB de memória livre",
+    "esperando": "{} mensagens",
+    "mais_antiga_min": "a mais antiga há {} min",
+}
 RESULTADO = {"success": "terminou bem", "failure": "falhou", "cancelled": "foi cancelado"}
 
 
@@ -67,6 +83,7 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
     tipo = "Diagnóstico" if diagnostico else "Fatos"
     # Só resume quando a IA diz que é alarme falso e o código também não vê problema.
     detalhar = _ha_problema(fatos) or not diagnostico or diagnostico["confianca"] != "alarme_falso"
+    nao_vi = fatos["nao_vi"] + _nao_viu(diagnostico)
     linhas = [
         f"*{tipo}: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
         *(_diagnostico(diagnostico) if diagnostico else []),
@@ -74,8 +91,9 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
         *_etapas(fatos),
         *_logs(fatos["logs"]),
         *_cluster(alerta, fatos, detalhar),
+        *_bancos_e_filas(fatos),
         *_mudancas(fatos, agora, detalhar),
-        f"*Não consegui ver:* {'; '.join(fatos['nao_vi'] + _nao_viu(diagnostico))}",
+        *([f"*Não consegui ver:* {'; '.join(nao_vi)}"] if nao_vi else []),
         *([f"*Sem hipótese:* {_limpo(investigacao.falha)}"] if investigacao and investigacao.falha else []),
         *([f":warning: {aviso}"] if aviso else []),
         "_Quem confirma o diagnóstico é o analista._",
@@ -111,6 +129,7 @@ def _ha_problema(fatos):
         or bool(fatos["logs"] and fatos["logs"]["grupos"])
         or bool(fatos["pods"])
         or any(d["prontos"] < d["esperados"] for d in (fatos["deployments"] or {}).values())
+        or bool(_recursos_ruins(fatos))
         or any(t["resultado"] != "success" for t in fatos["terraform"] or [])
     )
 
@@ -238,22 +257,80 @@ def _cluster(alerta, fatos, detalhar):
     return linhas + [f"• {e['vezes']}x {e['objeto']}: {e['motivo']}, {_limpo(e['texto'])}" for e in eventos]
 
 
+def _bancos_e_filas(fatos):
+    linhas = _recursos_ruins(fatos)
+    if linhas:
+        return ["*Bancos e filas que pedem atenção:*", *linhas]
+    bancos, medidas = fatos["bancos"], fatos["medidas_aws"]
+    if not bancos or not medidas or None in bancos.values() or any(v["agora"] is None for m in medidas.values() for v in m.values()):
+        return []
+    antigas = medidas[FILA_DE_FALHAS]["esperando"]["agora"]
+    resto = f", com {_vezes(round(antigas), 'mensagem antiga', 'mensagens antigas')} na fila de falhas" if antigas else ""
+    return [f"*Bancos e filas:* nenhum fora do normal{resto}"]
+
+
+def _recursos_ruins(fatos):
+    linhas = []
+    for recurso in RECURSOS:
+        # Sem estado, só as medidas falam: a falta dele sai em "não consegui ver".
+        estado = (fatos["bancos"] or {}).get(recurso) or BANCO_NO_AR[0]
+        vistas = {m: v for m, v in (fatos["medidas_aws"] or {}).get(recurso, {}).items() if v["pior"] is not None}
+        if estado not in BANCO_NO_AR or any(_passou(recurso, m, v["pior"], v["antes"]) for m, v in vistas.items()):
+            partes = [f"estado {estado}"] if estado not in BANCO_NO_AR else []
+            linhas.append(f"• {recurso}: {', '.join(partes + [_na_frase(recurso, m, v) for m, v in vistas.items()])}")
+    return linhas
+
+
+def _passou(recurso, medida, valor, antes):
+    if recurso == FILA_DE_FALHAS:
+        # Ela não esvazia sozinha: só o que entrou de novo interessa a este alerta.
+        return medida == "esperando" and valor > (antes or 0)
+    return {
+        "cpu_pct": valor >= 80,
+        "conexoes": valor >= 60,
+        "disco_livre_gb": valor < 2,
+        # Uma doação sai da fila em menos de 1 s.
+        "mais_antiga_min": valor > 1,
+    }.get(medida, False)
+
+
+def _na_frase(recurso, medida, valor):
+    agora, antes, pior = valor["agora"], valor["antes"], valor["pior"]
+    notas = []
+    if agora is None:
+        notas.append("sem medida agora")
+    elif _passou(recurso, medida, pior, antes) and not _passou(recurso, medida, agora, antes):
+        notas.append(f"chegou a {_n(pior)}")
+    if antes is not None:
+        notas.append(f"antes {_n(antes)}")
+    return FRASES[medida].format(_n(pior if agora is None else agora)) + (f" ({', '.join(notas)})" if notas else "")
+
+
 def _mudancas(fatos, agora, detalhar):
-    linhas = _chegaram(fatos, agora)
-    viu_tudo = None not in (fatos["mudancas"], fatos["terraform"])
+    por_fora, linhas = _na_aws(fatos, agora), _chegaram(fatos, agora)
+    quantas, aws = len(por_fora) + len(linhas), fatos["mudancas_aws"]
+    viu_tudo = None not in (fatos["mudancas"], fatos["terraform"], aws) and not aws["faltou"]
     # Vendo só uma parte, ela sai inteira: um resumo daria o resto como verificado.
-    if linhas and (detalhar or not viu_tudo):
-        linhas = [f"• {_desde(datetime.fromisoformat(quando), agora)}, {texto}" for quando, texto in sorted(linhas)]
-        antes = [f"• e mais {len(linhas) - MAX_MUDANCAS} antes destas"] if len(linhas) > MAX_MUDANCAS else []
-        return ["*Mudanças, desde 1 h antes do alerta:*", *antes, *linhas[-MAX_MUDANCAS:]]
+    if quantas and (detalhar or not viu_tudo):
+        linhas.sort()
+        # Quem mexeu por fora do Terraform nunca é cortado: é o que ninguém mais registra.
+        ficam = sorted(por_fora + linhas[-MAX_MUDANCAS:])
+        resto = [f"• e mais {quantas - len(ficam)} fora desta lista"] if quantas > len(ficam) else []
+        return [
+            "*Mudanças, desde 1 h antes do alerta:*",
+            *resto,
+            *(f"• {_desde(datetime.fromisoformat(quando), agora)}, {texto}" for quando, texto in ficam),
+        ]
     if not viu_tudo:
         return []
-    resumo = f"{_vezes(len(linhas), 'verificada')}, nenhuma apontada como causa" if linhas else "nenhuma nos serviços nem pelo Terraform"
-    return [f"*Mudanças:* {resumo}"]
+    ate = _desde(agora - ATRASO_DA_AWS, agora)
+    if quantas:
+        return [f"*Mudanças:* {_vezes(quantas, 'verificada')}, nenhuma apontada como causa (AWS até {ate})"]
+    return [f"*Mudanças:* nenhuma nos serviços, e nenhuma na AWS até {ate}"]
 
 
 def _chegaram(fatos, agora):
-    """O que chegou ao cluster ou à AWS. Um merge no código só conta quando a versão é promovida."""
+    """O que chegou ao cluster, e a automação da AWS. Um merge no código só conta quando a versão é promovida."""
     mudancas = fatos["mudancas"] or []
     titulos = {m["versao"]: m["titulo"] for m in mudancas if m["repositorio"] == "solidarytech-microservices"}
     no_ar = {nome: d["deploy"] for nome, d in (fatos["deployments"] or {}).items() if d["deploy"]}
@@ -270,7 +347,16 @@ def _chegaram(fatos, agora):
         elif m["repositorio"] != "solidarytech-microservices":
             linhas.append((m["quando"], f"{m['repositorio']}: {_limpo(m['titulo'])}"))
     linhas += [(t["comecou"], f"Terraform, {_limpo(t['nome'])}: {_fim(t, agora)}") for t in fatos["terraform"] or []]
-    # Sem promoção no período, como na subida: numa linha só, para não empurrar a causa para fora da lista.
+    grupos = (fatos["mudancas_aws"] or {"grupos": []})["grupos"]
+    # Com a execução na lista, o Terraform já está na linha dele.
+    linhas += [_grupo(g, agora) for g in grupos if DO_TERRAFORM.search(g["quem"]) and not fatos["terraform"]]
+    # Na subida, o cluster cria discos, regras e DNS: numa linha só, para não empurrar a causa para fora da lista.
+    if do_cluster := [g for g in grupos if DO_CLUSTER.search(g["quem"])]:
+        servicos, falhas = ", ".join(sorted({g["servico"] for g in do_cluster})), sum(g["vezes"] for g in do_cluster if g["falhas"])
+        vezes = _vezes(sum(g["vezes"] for g in do_cluster), "mudança")
+        falharam = f", {falhas} com falha" if falhas else ""
+        linhas.append((max(g["ate"] for g in do_cluster), f"AWS, controladores do cluster: {vezes} ({servicos}){falharam}"))
+    # Sem promoção no período, também na subida: numa linha só.
     outros = [(d["quando"], nome, d["versao"]) for nome, d in no_ar.items() if (nome, d["versao"]) not in promovidas]
     if outros:
         nomes = ", ".join(f"{_curto(nome)} ({versao})" for _, nome, versao in sorted(outros))
@@ -283,6 +369,28 @@ def _chegou(deploy, versao, agora):
     if not deploy or deploy["versao"] != versao:
         return ""
     return f", no cluster às {_desde(datetime.fromisoformat(deploy['quando']), agora)}"
+
+
+def _na_aws(fatos, agora):
+    return [_grupo(g, agora) for g in (fatos["mudancas_aws"] or {"grupos": []})["grupos"] if not de_automacao(g["quem"])]
+
+
+def _grupo(grupo, agora):
+    # O que apaga vem primeiro: no meio de mudanças pequenas, é o que derruba.
+    acoes = sorted(grupo["acoes"].items(), key=lambda acao: not APAGA.match(acao[0]))
+    feitas = [_acao(grupo, *acao) for acao in acoes[:MAX_ACOES]]
+    if resto := sum(vezes for _, vezes in acoes[MAX_ACOES:]):
+        feitas.append(f"e mais {resto}")
+    comecou = f", desde {_desde(datetime.fromisoformat(grupo['de']), agora)}" if grupo["vezes"] > 1 else ""
+    falhou = f", FALHOU: {', '.join(grupo['falhas'][:3])}" if grupo["falhas"] else ""
+    return grupo["ate"], f"AWS, {grupo['servico']} {', '.join(feitas)}{comecou}, por {grupo['quem']}{falhou}"
+
+
+def _acao(grupo, acao, vezes):
+    recurso = next((m["recurso"] for m in grupo["ultimas"] if m["acao"] == acao), "")
+    if vezes > 1:
+        return f"{vezes} {acao}"
+    return f"{acao} em {_limpo(recurso)}" if recurso else acao
 
 
 def _fim(execucao, agora):
@@ -301,8 +409,8 @@ def _curto(servico):
     return servico.removesuffix("-service")
 
 
-def _vezes(quantas, nome):
-    return f"{quantas} {nome}{'' if quantas == 1 else 's'}"
+def _vezes(quantas, nome, plural=""):
+    return f"{quantas} {nome if quantas == 1 else plural or nome + 's'}"
 
 
 def _n(valor):

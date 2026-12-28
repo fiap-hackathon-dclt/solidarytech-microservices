@@ -18,7 +18,7 @@ O **`donation-service` é o caminho crítico** da plataforma: é onde estão os 
 
 O **`analytics-service` fica fora do caminho crítico**: lê os eventos depois que a doação já foi gravada e respondida. Se ele parar, as doações continuam, e os eventos esperam na fila. As decisões que o desenharam estão nas [ADRs 0009 a 0017](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes).
 
-O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e não decide nada. As decisões estão nas [ADRs 0098 a 0106](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). No cluster, o KEDA cria um pod por alerta ([`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops)); sem alerta, não há pod. Ele fica fora do `docker compose`.
+O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e não decide nada. As decisões estão nas [ADRs 0098 a 0107](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). No cluster, o KEDA cria um pod por alerta ([`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops)); sem alerta, não há pod. Ele fica fora do `docker compose`.
 
 ### Como o `aiops-service` investiga
 
@@ -26,7 +26,7 @@ O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termi
 alerta → fatos, pelo código → a IA pede consultas, e o código as faz → 1 mensagem no Slack
 ```
 
-A IA não acessa nada: ela pede, e o código decide se faz. São cinco consultas, todas de leitura:
+A IA não acessa nada: ela pede, e o código decide se faz. São sete consultas, todas de leitura:
 
 | Consulta | O que a IA escolhe | O que o código garante |
 |---|---|---|
@@ -35,8 +35,29 @@ A IA não acessa nada: ela pede, e o código decide se faz. São cinco consultas
 | Traces, no Datadog | Serviço, período e só os pedidos com falha ou todos | Só os nossos quatro serviços, até 1 dia e 3 traces. Só os campos listados: o IP e a cidade de quem chamou nunca saem |
 | Cluster | Deployments, pods ou eventos | Só o namespace `solidarytech`, e só os campos listados: variável de ambiente nunca sai |
 | Mudanças, no GitHub | Repositório, commit e arquivo | Só `solidarytech-gitops`, `solidarytech-iac` e este, e só o que está na `main`. O e-mail de quem fez o commit nunca sai |
+| Mudanças, na AWS | O código de uma mudança que está nos fatos | Só o que o CloudTrail guardou. O nome de uma pessoa vira `[usuário]`, e um IP público, `[ip]` |
+| Banco ou fila, na AWS | Um dos dois bancos ou das duas filas, e o período | Só esses quatro, até 1 dia. São medidas, nunca o conteúdo |
 
 O GitHub é lido sem senha, porque os repositórios são públicos. Nesse modo ele aceita 60 pedidos por hora: cada análise gasta 4, e cada mudança que a IA abre, mais 2. Se acabarem na coleta dos fatos, a mensagem avisa.
+
+Da AWS, o código pergunta três coisas antes de chamar a IA ([ADR 0107](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0107-a-ia-le-a-aws-pela-role-do-pod.md)): o que mudou desde 1 h antes do alerta, o estado dos bancos e as medidas dos bancos e das filas. O CloudTrail pode levar cerca de 5 min para mostrar uma mudança.
+
+Na lista de mudanças:
+
+- **O que uma pessoa ou uma role de fora fez sempre aparece,** mesmo com a lista cheia. É o que ninguém mais registra
+- **Os controladores do cluster viram uma linha só,** com o total e quantas falharam
+- **Ficam de fora** os logins no console e a rotina da própria AWS, do Karpenter, dos nós e da esteira dos serviços. Um Karpenter sem permissão, por exemplo, não aparece aqui
+
+Um banco ou uma fila só aparece na mensagem quando passa do limite. Vale o pior valor desde o começo do alerta, e não só o de agora. O que ficou sem medida sai em "Não consegui ver":
+
+| O que o código olha | Vira problema quando |
+|---|---|
+| Estado do banco | Não é `available` nem `backing-up` |
+| CPU do banco | Chega a 80% |
+| Conexões do banco | Chegam a 60. O teto é de no máximo 112 |
+| Disco livre do banco | Fica abaixo de 2 GB |
+| Fila de doações | A mensagem mais antiga espera há mais de 1 min |
+| Fila de falhas | Chega qualquer mensagem nova |
 
 Os limites de cada análise ([ADR 0103](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0103-os-guardrails-da-ia-ficam-no-codigo.md)):
 
