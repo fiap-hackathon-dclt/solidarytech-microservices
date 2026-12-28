@@ -118,7 +118,8 @@ DIAGNOSTICO = {
     "confianca": "media",
     "hipotese": "O banco recusou conexões.",
     "evidencias": ["41 erros de conexão desde 14h02"],
-    "o_que_fazer": "Ver o estado do banco.",
+    "confirmar_antes": "Ver o estado do banco.",
+    "recomendacao": "Voltar a versão pelo gitops. Risco: perde a correção de ontem.",
     "nao_consegui_ver": ["o banco, na AWS"],
 }
 

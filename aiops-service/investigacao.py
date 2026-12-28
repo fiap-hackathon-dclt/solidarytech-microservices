@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC
@@ -14,6 +15,15 @@ log = logging.getLogger(__name__)
 RESERVA_S = 60
 SEM_HIPOTESE = "sem_hipotese"
 CONFIANCAS = ["alta", "media", "baixa", SEM_HIPOTESE]
+PODE_RECOMENDAR = ("alta", "media")
+# Um comando ou link seria copiado no meio do incidente. "Esperar o terraform apply terminar" pode.
+COMANDO = re.compile(
+    r"(?i)https?://|\b(?:kubectl|curl|wget)\b|\bterraform\s+(?:destroy|import|taint|apply\s+-)"
+    r"|\b(?:rode|rodar|execute|executar|use|usar)\W+(?:\w+\W+){0,3}terraform\s+apply\b"
+    r"|\bhelm\s+(?:install|upgrade|rollback|uninstall)\b"
+    r"|\baws\s+[\w-]+\s+(?:rm\b|(?:create|delete|modify|purge|put|reboot|remove|set|start|stop|terminate|update)-)"
+    r"|\b(?:delete\s+from|(?:alter|drop|truncate)\s+table)\b"
+)
 
 TEXTO = {"type": "string"}
 LISTA = {"type": "array", "items": TEXTO}
@@ -23,7 +33,8 @@ ENTREGA = ferramenta(
     confianca={"type": "string", "enum": CONFIANCAS},
     hipotese={**TEXTO, "description": "A causa mais provável, em até 2 frases. Sem hipótese, o que foi descartado."},
     evidencias={**LISTA, "description": "Até 4, cada uma com número e horário."},
-    o_que_fazer={**TEXTO, "description": "O próximo passo para uma pessoa, em até 2 frases."},
+    confirmar_antes={**TEXTO, "description": "O que uma pessoa olha antes de agir, em até 2 frases. Só leitura."},
+    recomendacao={**TEXTO, "description": "Como resolver e o risco disso, em até 3 frases."},
     nao_consegui_ver={**LISTA, "description": "O que faltou consultar. Vazio se nada fez falta."},
 )
 
@@ -115,15 +126,25 @@ def _comeco(alerta, fatos):
 
 
 def _conferir(diagnostico):
-    if diagnostico["confianca"] not in CONFIANCAS:
+    textos = [diagnostico[campo] for campo in ("hipotese", "confirmar_antes", "recomendacao")]
+    textos += [*diagnostico["evidencias"], *diagnostico["nao_consegui_ver"]]
+    if diagnostico["confianca"] not in CONFIANCAS or not all(isinstance(texto, str) for texto in textos):
         raise IaFora("a IA devolveu um diagnóstico fora do formato")
     evidencias = [e for e in diagnostico["evidencias"] if e.strip()][:4]
     # Hipótese sem evidência não passa como hipótese, diga ela o que disser.
     confianca = diagnostico["confianca"] if evidencias else SEM_HIPOTESE
+    confirmar, recomendacao = diagnostico["confirmar_antes"].strip(), diagnostico["recomendacao"].strip()
+    # Com pouca confiança, uma solução bem escrita levaria a pessoa ao erro.
+    if confianca not in PODE_RECOMENDAR or not confirmar:
+        recomendacao = ""
+    if comando := COMANDO.search(recomendacao):
+        log.warning("Recomendação descartada, tinha comando ou link: %s", comando[0])
+        recomendacao = ""
     return {
         "confianca": confianca,
         "hipotese": diagnostico["hipotese"][:600],
         "evidencias": [e[:300] for e in evidencias],
-        "o_que_fazer": diagnostico["o_que_fazer"][:600],
+        "confirmar_antes": confirmar[:600],
+        "recomendacao": recomendacao[:600],
         "nao_consegui_ver": [n[:200] for n in diagnostico["nao_consegui_ver"] if n.strip()][:4],
     }

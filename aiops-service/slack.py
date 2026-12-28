@@ -81,7 +81,12 @@ def _diagnostico(d):
     else:
         linhas = [f"*Hipótese* (confiança {CONFIANCA[d['confianca']]}): {_limpo(d['hipotese'])}"]
     linhas += [f"• {_limpo(evidencia)}" for evidencia in d["evidencias"]]
-    return [*linhas, f"*O que fazer:* {_limpo(d['o_que_fazer'])}", "", "*Fatos*"]
+    if d["recomendacao"]:
+        linhas.append(f"*Confirme antes:* {_limpo(d['confirmar_antes'])}")
+        linhas.append(f"*Recomendação da IA, não é certeza:* {_limpo(d['recomendacao'])}")
+    elif d["confirmar_antes"]:
+        linhas.append(f"*O que conferir:* {_limpo(d['confirmar_antes'])}")
+    return [*linhas, "", "*Fatos*"]
 
 
 def _nao_viu(diagnostico):
