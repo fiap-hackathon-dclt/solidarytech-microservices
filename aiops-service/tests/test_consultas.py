@@ -3,7 +3,8 @@ from datetime import timedelta
 
 import pytest
 
-from conftest import AGORA
+from aws import RECURSOS
+from conftest import AGORA, mudanca_aws
 from consultas import FERRAMENTAS, MAX_LETRAS, MAX_MOTIVO, MAX_SERIES, Consultas
 from fontes import MAX_ETAPAS, FonteFora
 
@@ -310,3 +311,51 @@ def test_so_codigo_de_commit_entra_no_endereco(fontes, versao):
 def test_mudanca_so_dos_nossos_repositorios(fontes):
     assert "não existe" in ver_mudanca(fontes, repositorio="../outra-org/repo")[2]
     assert fontes.pedidos == []
+
+
+def test_mudanca_da_aws_mostra_quem_o_que_e_o_pedido(fontes):
+    id = mudanca_aws()["id"]
+    fontes.aws.aberta["falha"] = "AccessDenied"
+
+    fonte, texto, falha = fazer(fontes, "ver_mudanca_aws", id=id)
+
+    assert (fonte, falha) == ("AWS", "") and fontes.aws.pedidos == [id]
+    primeira, recurso, pedido = texto.splitlines()
+    assert primeira.endswith("iam PutRolePolicy, por um usuário da conta, FALHOU: AccessDenied") and "Z" not in primeira
+    assert recurso == "Recurso: role-eks-volunteer" and "dynamodb:Query" in pedido
+
+
+@pytest.mark.parametrize("id", ["", "PutRolePolicy", "0a1b2c3d-0000-4000-8000-00000000000a\n", "*"])
+def test_so_id_de_mudanca_chega_a_aws(fontes, id):
+    _, texto, falha = fazer(fontes, "ver_mudanca_aws", id=id)
+
+    assert texto == "" and "código da mudança" in falha
+    assert fontes.aws.pedidos == []
+
+
+@pytest.mark.parametrize(("inicio", "passo_s"), [(5, 60), (60, 300), (1440, 7200)])
+def test_banco_ou_fila_mostra_a_evolucao(fontes, inicio, passo_s):
+    fontes.aws.series = {"banco do ngo": {"cpu_pct": [(AGORA, 91.3)], "conexoes": []}}
+
+    fonte, texto, falha = fazer(fontes, "ver_banco_ou_fila", recurso="banco do ngo", inicio_min=inicio, fim_min=0)
+
+    assert (fonte, falha) == ("AWS", "")
+    aviso, cpu, conexoes, *_ = texto.splitlines()
+    assert aviso.startswith(f"[um ponto a cada {passo_s // 60} min: cpu_pct é a média")
+    assert cpu.startswith("cpu_pct: ") and cpu.endswith("=91.3") and conexoes == "conexoes: nenhum dado no período"
+    assert fontes.aws.pedidos == [(["banco do ngo"], AGORA - timedelta(minutes=inicio), AGORA, passo_s)]
+
+
+@pytest.mark.parametrize("mudancas", [{"recurso": "banco da folha"}, {"inicio_min": 10, "fim_min": 40}])
+def test_so_os_nossos_bancos_e_filas_num_periodo_valido(fontes, mudancas):
+    pedido = {"recurso": "banco do ngo", "inicio_min": 60, "fim_min": 0, **mudancas}
+
+    assert fazer(fontes, "ver_banco_ou_fila", **pedido)[2]
+    assert fontes.aws.pedidos == []
+
+
+def test_toda_ferramenta_oferecida_a_ia_existe(fontes):
+    oferecidas = {f["name"] for f in FERRAMENTAS}
+
+    assert oferecidas == set(Consultas(fontes, AGORA)._permitidas)
+    assert next(f for f in FERRAMENTAS if f["name"] == "ver_banco_ou_fila")["parameters"]["properties"]["recurso"]["enum"] == [*RECURSOS]

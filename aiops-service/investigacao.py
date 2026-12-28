@@ -127,7 +127,9 @@ def _comeco(alerta, fatos):
         },
         "fatos": {p["pergunta"]: p["resposta"] if not p["falha"] else f"falhou: {p['falha']}" for p in fatos["passos"]},
     }
-    return em_brasilia(f"Investigue este alerta.\n<dados>\n{json.dumps(dados, ensure_ascii=False)}\n</dados>")
+    # Um nome com </dados> fecharia o bloco antes da hora, e o resto dele pareceria instrução.
+    texto = json.dumps(dados, ensure_ascii=False).replace("<", "\\u003c")
+    return em_brasilia(f"Investigue este alerta.\n<dados>\n{texto}\n</dados>")
 
 
 def _conferir(diagnostico):

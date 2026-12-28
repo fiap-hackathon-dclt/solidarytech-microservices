@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
+from aws import RECURSOS
 from fontes import LIMITE_DE_LINHAS, MAX_ETAPAS, REPOSITORIOS, FonteFora
 from memoria import BRASILIA
 from perguntas import SERVICOS, agrupar
@@ -16,6 +17,7 @@ PONTOS = 12
 MAX_MOTIVO = 500
 UM_DIA = 24 * 60
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
+EVENTO = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 EM_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)")
 # Iguais em todas as séries, ou códigos longos que o pod já identifica.
 RUIDO = {"cluster", "tenant_id", "prometheus", "endpoint", "id", "uid", "metrics_path"}
@@ -87,6 +89,19 @@ FERRAMENTAS = [
         versao={"type": "string", "description": "O código do commit, de 7 a 40 letras e números."},
         arquivo={"type": "string", "description": "Só arquivos com este texto no caminho. Vazio traz todos."},
     ),
+    ferramenta(
+        "ver_mudanca_aws",
+        "Abre uma mudança feita na AWS e mostra o que foi pedido, como a permissão que entrou.",
+        id={"type": "string", "description": "O id da mudança, como está nos fatos."},
+    ),
+    ferramenta(
+        "ver_banco_ou_fila",
+        "Mostra a evolução de um banco (CPU, conexões, disco e memória) ou de uma fila (mensagens esperando e a "
+        "idade da mais antiga, em minutos).",
+        recurso={"type": "string", "enum": list(RECURSOS)},
+        inicio_min=INICIO,
+        fim_min=FIM,
+    ),
 ]
 
 
@@ -101,6 +116,8 @@ class Consultas:
             "buscar_traces": ("Datadog", self._traces),
             "ver_cluster": ("cluster", self._cluster),
             "ver_mudanca": ("GitHub", self._mudanca),
+            "ver_mudanca_aws": ("AWS", self._mudanca_aws),
+            "ver_banco_ou_fila": ("AWS", self._banco_ou_fila),
         }
 
     def fazer(self, nome, argumentos):
@@ -136,6 +153,9 @@ class Consultas:
     def _periodo(self, servico, inicio_min, fim_min):
         if servico not in SERVICOS:
             raise ValueError(f"serviço {servico} não existe")
+        return self._intervalo(inicio_min, fim_min)
+
+    def _intervalo(self, inicio_min, fim_min):
         desde, ate = self._atras(inicio_min, UM_DIA), self._atras(fim_min, UM_DIA)
         if desde >= ate:
             raise ValueError(f"inicio_min precisa ser maior que fim_min, e o mais antigo é {UM_DIA}")
@@ -194,6 +214,26 @@ class Consultas:
             [f"{mudanca['quando']} {mudanca['titulo']}", f"Arquivos: {nomes}"]
             + [f"\n{a['nome']}\n{a['diff'] or 'sem linhas para mostrar'}" for a in achados]
         )
+
+    def _mudanca_aws(self, id):
+        if not EVENTO.fullmatch(id):
+            raise ValueError("id é o código da mudança que está nos fatos")
+        m = self._fontes.aws.mudanca(id)
+        falha = f", FALHOU: {m['falha']}" if m["falha"] else ""
+        return f"{m['quando']} {m['servico']} {m['acao']}, por {m['quem']}{falha}\nRecurso: {m['recurso']}\n{m['pedido']}"
+
+    def _banco_ou_fila(self, recurso, inicio_min, fim_min):
+        if recurso not in RECURSOS:
+            raise ValueError(f"recurso {recurso} não existe")
+        desde, ate = self._intervalo(inicio_min, fim_min)
+        # O CloudWatch só aceita múltiplos de 60.
+        passo_s = 60 * max(1, round((ate - desde).total_seconds() / PONTOS / 60))
+        medidas = self._fontes.aws.medidas([recurso], desde, ate, passo_s)[recurso]
+        # Num período longo, a média de 2 h esconde um pico de 10 min.
+        linhas = [f"[um ponto a cada {passo_s // 60} min: cpu_pct é a média, e o resto é o pior valor]"]
+        for medida, pontos in medidas.items():
+            linhas.append(f"{medida}: {' '.join(f'{_hora(quando)}={valor:g}' for quando, valor in pontos) or 'nenhum dado no período'}")
+        return "\n".join(linhas)
 
 
 def em_brasilia(texto):

@@ -13,6 +13,7 @@ from botocore.config import Config
 import perguntas
 import slack
 from alerta import traduzir
+from aws import Aws
 from consultas import Consultas
 from emails import sem_email
 from fila import Fila
@@ -27,6 +28,8 @@ log = logging.getLogger(__name__)
 OBRIGATORIAS = ("AWS_SQS_URL", "AWS_DYNAMODB_TABLE", "SLACK_WEBHOOK_URL", "THANOS_URL", "LOKI_URL")
 # No padrão do boto, uma tabela muda seguraria cada chamada por 4 min, e o Job acabaria antes do aviso.
 TABELA = Config(connect_timeout=5, read_timeout=5, retries={"total_max_attempts": 2})
+# O CloudTrail aceita 2 pedidos por segundo na conta inteira, e vários alertas chegam juntos. Quem limita o total é o prazo.
+TRILHA = TABELA.merge(Config(retries={"total_max_attempts": 8, "mode": "standard"}))
 # US$ por milhão de tokens: trocar de modelo é trocar o nome e os preços.
 PRECOS = '{"entrada":0.10,"cache":0.01,"gravacao":0.125,"saida":0.50}'
 
@@ -115,6 +118,11 @@ def main():
             # Sem elas o Datadog responde 401, e a análise segue com isso em "não consegui ver".
             {"DD-API-KEY": os.getenv("DD_API_KEY", ""), "DD-APPLICATION-KEY": os.getenv("DD_APP_KEY", "")},
             os.getenv("GITHUB_URL", "https://api.github.com/repos/fiap-hackathon-dclt"),
+            Aws(
+                boto3.client("cloudtrail", region_name=regiao, config=TRILHA),
+                boto3.client("cloudwatch", region_name=regiao, config=TABELA),
+                boto3.client("rds", region_name=regiao, config=TABELA),
+            ),
         ),
         partial(slack.enviar, os.environ["SLACK_WEBHOOK_URL"]),
         _modelo(),

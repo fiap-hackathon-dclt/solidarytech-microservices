@@ -8,7 +8,8 @@ import pytest
 
 import perguntas
 import slack
-from conftest import AGORA, DIAGNOSTICO, etapa_medida
+from aws import RECURSOS
+from conftest import AGORA, DIAGNOSTICO, etapa_medida, mudanca_aws
 from fontes import FonteFora
 from investigacao import Investigacao
 
@@ -32,13 +33,20 @@ def calmo(alerta, fatos, **mudancas):
     return slack.montar(alerta, fatos, AGORA, Investigacao(diagnostico=diagnostico))
 
 
+# O CloudTrail leva cerca de 5 min para mostrar uma mudança: antes disso, ninguém pode dizer que não houve.
+ATE = slack._desde(AGORA - timedelta(minutes=5), AGORA)
+SEM_MUDANCAS = f"*Mudanças:* nenhuma nos serviços, e nenhuma na AWS até {ATE}"
+
+
 def test_mensagem_com_tudo_normal(alerta, fontes):
     texto = montar(alerta, fontes)
 
     assert "*donation-service:* 0% de erro (antes 0%), 95 pedidos/min (antes 95), p95 de 6 ms (antes 6 ms)" in texto
     assert "*Vizinhos normais:* ngo, volunteer, analytics" in texto
     assert "*Logs:* nenhum erro na última hora" in texto
-    assert "*Mudanças:* nenhuma nos serviços nem pelo Terraform" in texto
+    assert "*Bancos e filas:* nenhum fora do normal" in texto
+    assert "Não consegui ver" not in texto
+    assert SEM_MUDANCAS in texto.splitlines()
     assert texto.endswith("_Quem confirma o diagnóstico é o analista._")
 
 
@@ -237,7 +245,7 @@ def test_etapa_so_e_lenta_com_o_dobro_de_antes_e_acima_de_100_ms(alerta, fontes,
     assert len(etapas(alerta, fontes)) == quantas
 
 
-@pytest.mark.parametrize("pergunta", ["servicos_agora", "servicos_antes", "etapas_agora", "etapas_antes", "logs", "deployments", "pods", "eventos"])
+@pytest.mark.parametrize("pergunta", ["servicos_agora", "servicos_antes", "etapas_agora", "etapas_antes", "logs", "deployments", "pods", "eventos", "bancos", "medidas_aws", "mudancas_aws"])
 def test_uma_resposta_que_faltou_nao_quebra_o_alarme_falso(alerta, fontes, pergunta):
     fatos = perguntas.fazer(alerta, fontes, AGORA) | {pergunta: None}
 
@@ -333,7 +341,7 @@ def test_mudancas_e_terraform_na_ordem_do_relogio(alerta, fontes):
 
     assert mudancas(montar(alerta, fontes)) == [
         "*Mudanças, desde 1 h antes do alerta:*",
-        "• e mais 1 antes destas",
+        "• e mais 1 fora desta lista",
         f"• {_as(25)}, Terraform, IaC — Apply: terminou bem às {_as(5)}",
         f"• {_as(24)}, Terraform, IaC — Apply: falhou às {_as(5)}",
         f"• {_as(23)}, Terraform, IaC — Apply: timed_out às {_as(5)}",
@@ -360,7 +368,7 @@ def test_merge_e_promocao_viram_uma_linha(alerta, fontes):
 def test_versao_do_proprio_auxiliar_fica_de_fora(alerta, fontes):
     fontes.entraram = [promoveu(20, "aiops-service")]
 
-    assert mudancas(montar(alerta, fontes)) == ["*Mudanças:* nenhuma nos serviços nem pelo Terraform"]
+    assert mudancas(montar(alerta, fontes)) == [SEM_MUDANCAS]
 
 
 def test_promocao_so_diz_que_chegou_quando_o_cluster_confirma(alerta, fontes):
@@ -400,7 +408,7 @@ def test_no_alarme_falso_mudancas_e_avisos_viram_um_resumo(alerta, fontes):
     texto = calmo(alerta, fatos)
 
     assert "*Parece alarme falso.* O banco recusou conexões." in texto
-    assert mudancas(texto) == ["*Mudanças:* 3 verificadas, nenhuma apontada como causa"]
+    assert mudancas(texto) == [f"*Mudanças:* 3 verificadas, nenhuma apontada como causa (AWS até {ATE})"]
     assert "*Cluster:* nenhum reinício, 1 aviso do Kubernetes" in texto and "Unhealthy" not in texto
 
 
@@ -415,6 +423,8 @@ PROBLEMAS = {
     "serviço sem pedidos": {"servicos_agora": {"ngo-service": None}},
     "sem as métricas": {"servicos_agora": None},
     "terraform que falhou": {"terraform": [rodou(25, "failure")]},
+    "banco parado": {"bancos": {"banco do ngo": "stopped"}},
+    "mensagem na fila de falhas": {"medidas_aws": {"fila de falhas": {"esperando": {"agora": 1.0, "antes": 0.0, "pior": 1.0}}}},
     "terraform rodando": {"terraform": [rodou(25, "in_progress", None)]},
     "etapa": {"etapas_agora": [etapa_medida(falhas=1)]},
     "log": {"logs": {"total": 1, "cortado": False, "grupos": [{"servico": "ngo-service", "vezes": 1, "texto": "x"}]}},
@@ -456,17 +466,198 @@ def test_sem_ver_o_github_nao_diz_que_nada_mudou(alerta, fontes):
     assert "GitHub, mudanças: acabaram os pedidos" in texto and "GitHub, Terraform: acabaram os pedidos" in texto
 
 
-@pytest.mark.parametrize("visto", ["mudancas", "terraform"])
-def test_vendo_so_metade_do_github_nao_diz_que_nada_mudou(alerta, fontes, visto):
+@pytest.mark.parametrize("visto", ["mudancas", "terraform", "mudancas_aws"])
+def test_vendo_so_uma_parte_nao_diz_que_nada_mudou(alerta, fontes, visto):
     fatos = perguntas.fazer(alerta, fontes, AGORA)
     fatos[visto] = None
 
     assert "*Mudanças" not in slack.montar(alerta, fatos, AGORA)
 
 
-@pytest.mark.parametrize("fora", [("mudancas",), ("terraform",), ("mudancas", "terraform")])
-def test_deploy_visto_no_cluster_sai_mesmo_sem_o_github(alerta, fontes, fora):
+@pytest.mark.parametrize("fora", [("mudancas",), ("terraform",), ("mudancas_aws",), ("mudancas", "terraform")])
+def test_deploy_visto_no_cluster_sai_mesmo_sem_o_resto(alerta, fontes, fora):
     fatos = perguntas.fazer(alerta, fontes, AGORA) | dict.fromkeys(fora)
     fatos["deployments"] = {"donation-service": pods(versao="abc1234")}
 
     assert mudancas(calmo(alerta, fatos))[1:] == [f"• {_as(18)}, deploy de donation (abc1234)"]
+
+
+def test_mudanca_na_aws_aparece_com_quem_fez(alerta, fontes):
+    fontes.aws.entraram = [
+        *[mudanca_aws(30 - n, servico="ec2") for n in range(3)],
+        mudanca_aws(20, recurso="fila <!channel>", servico="sqs", acao="DeleteQueue"),
+        mudanca_aws(10, recurso="", falha="AccessDenied"),
+    ]
+
+    assert mudancas(montar(alerta, fontes))[1:] == [
+        f"• {_as(28)}, AWS, ec2 3 PutRolePolicy, desde {_as(30)}, por um usuário da conta",
+        f"• {_as(20)}, AWS, sqs DeleteQueue em fila &lt;!channel&gt;, por um usuário da conta",
+        f"• {_as(10)}, AWS, iam PutRolePolicy, por um usuário da conta, FALHOU: AccessDenied",
+    ]
+
+
+@pytest.mark.parametrize(("execucoes", "quantas"), [(1, 1), (0, 2)])
+def test_mudanca_do_terraform_nao_sai_duas_vezes(alerta, fontes, execucoes, quantas):
+    fontes.aws.entraram = [mudanca_aws(quem="solidarytech-iac-apply"), mudanca_aws(quem="solidarytech-iac-apply", servico="sqs")]
+    fontes.execucoes = [rodou(25)] * execucoes
+
+    assert len(mudancas(montar(alerta, fontes))[1:]) == quantas
+
+
+def test_exclusao_a_mao_aparece_antes_das_mudancas_pequenas(alerta, fontes):
+    pequenas = ["TagRole", "TagRole", "TagRole", "CreateRole", "PutRolePolicy", "UpdateRole", "CreatePolicy"]
+    fontes.aws.entraram = [
+        *[mudanca_aws(30 - n, acao=acao) for n, acao in enumerate(pequenas)],
+        mudanca_aws(20, acao="DeleteRolePolicy", recurso="role-x"),
+    ]
+
+    acoes = "DeleteRolePolicy em role-x, 3 TagRole, CreateRole em role-eks-volunteer, PutRolePolicy em role-eks-volunteer, e mais 2"
+    assert mudancas(montar(alerta, fontes))[1:] == [
+        f"• {_as(20)}, AWS, iam {acoes}, desde {_as(30)}, por um usuário da conta"
+    ]
+
+
+def test_cada_erro_de_um_grupo_aparece(alerta, fontes):
+    fontes.aws.entraram = [mudanca_aws(20, falha="NoSuchEntity"), mudanca_aws(19, falha="AccessDenied")]
+
+    assert mudancas(montar(alerta, fontes))[1].endswith("por um usuário da conta, FALHOU: AccessDenied, NoSuchEntity")
+
+
+CONTROLADORES = [
+    mudanca_aws(20 - n, servico=servico, quem=f"role-eks-solidarytech-{nome}", falha="Invalid" if n == 7 else "")
+    for n, (servico, nome) in enumerate([("ec2", "ebs-csi"), ("route53", "external-dns")] * 4)
+]
+
+
+def test_controladores_do_cluster_ocupam_uma_linha(alerta, fontes):
+    fontes.aws.entraram = CONTROLADORES
+
+    assert mudancas(montar(alerta, fontes))[1:] == [
+        f"• {_as(13)}, AWS, controladores do cluster: 8 mudanças (ec2, route53), 1 com falha"
+    ]
+
+
+def test_quem_mexeu_por_fora_nunca_e_cortado(alerta, fontes):
+    fontes.aws.entraram = [mudanca_aws(70, acao="DeleteRolePolicy"), *CONTROLADORES]
+    fontes.execucoes = [rodou(minutos) for minutos in (30, 29, 28, 27, 26)]
+
+    linhas = mudancas(montar(alerta, fontes))
+
+    assert linhas[1] == "• e mais 1 fora desta lista" and "DeleteRolePolicy" in linhas[2] and len(linhas) == 8
+
+
+def test_a_lista_corta_o_mais_antigo(alerta, fontes):
+    fontes.aws.entraram = [mudanca_aws(50, quem="role-eks-solidarytech-ebs-csi")]
+    fontes.execucoes = [rodou(minutos) for minutos in (30, 29, 28, 27, 26)]
+
+    texto = "\n".join(mudancas(montar(alerta, fontes)))
+
+    assert "e mais 1 fora desta lista" in texto and "controladores do cluster" not in texto
+
+
+def test_lista_cortada_nao_diz_que_nada_mudou(alerta, fontes):
+    fontes.aws.faltou = "só as 400 mais novas"
+
+    texto = montar(alerta, fontes)
+
+    assert "*Mudanças" not in texto and "*Não consegui ver:* AWS, mudanças: só as 400 mais novas" in texto
+
+
+def bancos_e_filas(alerta, fontes, estados=None, **medidas):
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["bancos"] |= estados or {}
+    for recurso, trocadas in medidas.items():
+        for medida, (agora, antes, *pior) in trocadas.items():
+            valores = {"agora": agora, "antes": antes, "pior": pior[0] if pior else agora}
+            fatos["medidas_aws"][recurso.replace("_", " ")][medida] = valores
+    linhas = slack.montar(alerta, fatos, AGORA).splitlines()
+    comeco = next(n for n, linha in enumerate(linhas) if linha.startswith("*Bancos e filas"))
+    return [linha for linha in linhas[comeco : comeco + 3] if linha.startswith(("*Bancos", "• "))]
+
+
+def test_banco_fora_do_normal_sai_com_todas_as_medidas(alerta, fontes):
+    medidas = {"cpu_pct": (91.0, 3.2), "conexoes": (4.0, None), "memoria_livre_mb": (None, 145.0)}
+    sem_medida = dict.fromkeys(("cpu_pct", "conexoes", "disco_livre_gb", "memoria_livre_mb"), (None, None))
+
+    assert bancos_e_filas(alerta, fontes, {"banco do ngo": "não existe"}, banco_do_donation=medidas, banco_do_ngo=sem_medida) == [
+        "*Bancos e filas que pedem atenção:*",
+        "• banco do donation: CPU de 91% (antes 3,2), 4 conexões, 18,4 GB livres (antes 18,4)",
+        "• banco do ngo: estado não existe",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("medida", "valores", "frase"),
+    [
+        ("cpu_pct", (22.0, 4.0, 99.0), "CPU de 22% (chegou a 99, antes 4)"),
+        ("conexoes", (None, 4.0, 81.0), "81 conexões (sem medida agora, antes 4)"),
+        ("disco_livre_gb", (18.0, None, 0.5), "18 GB livres (chegou a 0,5)"),
+    ],
+)
+def test_pico_que_ja_baixou_ainda_aparece(alerta, fontes, medida, valores, frase):
+    assert frase in bancos_e_filas(alerta, fontes, banco_do_ngo={medida: valores})[1]
+
+
+def test_fila_parada_mostra_ha_quanto_tempo(alerta, fontes):
+    medidas = {"fila_de_doações": {"esperando": (120.0, 0.0), "mais_antiga_min": (1.6, 0.0)}}
+
+    assert bancos_e_filas(alerta, fontes, **medidas)[1:] == ["• fila de doações: 120 mensagens (antes 0), a mais antiga há 1,6 min (antes 0)"]
+
+
+@pytest.mark.parametrize(
+    ("recurso", "medida", "agora", "antes", "problema"),
+    [
+        ("banco_do_ngo", "cpu_pct", 79.9, 5.0, False),
+        ("banco_do_ngo", "cpu_pct", 80.0, 5.0, True),
+        ("banco_do_ngo", "conexoes", 59.0, 1.0, False),
+        ("banco_do_ngo", "conexoes", 60.0, 1.0, True),
+        ("banco_do_ngo", "disco_livre_gb", 2.0, 18.4, False),
+        ("banco_do_ngo", "disco_livre_gb", 1.9, 18.4, True),
+        ("banco_do_ngo", "memoria_livre_mb", 90.0, 145.0, False),
+        ("fila_de_doações", "mais_antiga_min", 1.0, 0.0, False),
+        ("fila_de_doações", "mais_antiga_min", 1.1, 0.0, True),
+        ("fila_de_doações", "esperando", 40.0, 0.0, False),
+        ("fila_de_falhas", "esperando", 1.0, None, True),
+        ("fila_de_falhas", "esperando", 3.0, 3.0, False),
+        ("fila_de_falhas", "mais_antiga_min", 150.0, 90.0, False),
+    ],
+)
+def test_limite_de_cada_medida(alerta, fontes, recurso, medida, agora, antes, problema):
+    assert (len(bancos_e_filas(alerta, fontes, **{recurso: {medida: (agora, antes)}})) == 2) is problema
+
+
+@pytest.mark.parametrize(("estado", "linhas"), [("backing-up", 1), ("modifying", 2), ("storage-full", 2)])
+def test_backup_do_dia_nao_e_problema(alerta, fontes, estado, linhas):
+    assert len(bancos_e_filas(alerta, fontes, {"banco do ngo": estado})) == linhas
+
+
+def test_sem_ver_os_bancos_nao_diz_que_estao_normais(alerta, fontes):
+    fontes.fora = {"cloudwatch": FonteFora("AccessDenied")}
+
+    texto = montar(alerta, fontes)
+
+    assert "*Bancos e filas" not in texto and "AWS, bancos e filas: AccessDenied" in texto
+
+
+@pytest.mark.parametrize("recurso", RECURSOS)
+def test_sem_medida_nao_diz_que_esta_normal(alerta, fontes, recurso):
+    fontes.aws.series = {recurso: {}}
+
+    texto = calmo(alerta, perguntas.fazer(alerta, fontes, AGORA))
+
+    assert "*Bancos e filas" not in texto and f"*Não consegui ver:* AWS, sem medida agora: {recurso}" in texto
+
+
+def test_banco_sem_estado_nao_vira_problema_nem_normal(alerta, fontes):
+    fontes.fora = {"banco do ngo": FonteFora("ThrottlingException")}
+
+    texto = montar(alerta, fontes)
+
+    assert "*Bancos e filas" not in texto and "*Não consegui ver:* AWS, estado: banco do ngo" in texto
+
+
+@pytest.mark.parametrize(("quantas", "frase"), [(0.0, ""), (1.0, ", com 1 mensagem antiga na fila de falhas"), (3.0, ", com 3 mensagens antigas na fila de falhas")])
+def test_doacao_antiga_na_fila_de_falhas_e_lembrada(alerta, fontes, quantas, frase):
+    assert bancos_e_filas(alerta, fontes, fila_de_falhas={"esperando": (quantas, quantas)}) == [
+        f"*Bancos e filas:* nenhum fora do normal{frase}"
+    ]

@@ -1,7 +1,10 @@
 from datetime import timedelta
 
+import pytest
+
 import perguntas
-from conftest import AGORA, INICIO
+from alerta import traduzir
+from conftest import AGORA, INICIO, mensagem, mudanca_aws
 from fontes import FonteFora
 
 
@@ -40,7 +43,7 @@ def test_thanos_vazio_com_trafego_e_zero_por_cento(alerta, fontes):
     fatos = fazer(alerta, fontes)
 
     assert fatos["servicos_agora"]["donation-service"] == {"por_minuto": 95, "erro_pct": 0, "p95_ms": 6}
-    assert fatos["nao_vi"] == [perguntas.SEM_FONTE_AINDA]
+    assert fatos["nao_vi"] == []
 
 
 def test_thanos_vazio_sem_trafego_nao_vira_zero_por_cento(alerta, fontes):
@@ -72,11 +75,12 @@ def test_uma_fonte_fora_nao_derruba_as_outras(alerta, fontes):
 
 def test_todas_as_fontes_fora_ainda_devolve_o_que_faltou(alerta, fontes):
     fora = FonteFora("sem conexão")
-    fontes.fora = dict.fromkeys(("thanos", "datadog", "loki", "deployments", "pods", "events", "github"), fora)
+    nomes = ("thanos", "datadog", "loki", "deployments", "pods", "events", "github", "cloudtrail", "rds", "cloudwatch")
+    fontes.fora = dict.fromkeys(nomes, fora)
 
     fatos = fazer(alerta, fontes)
 
-    assert len(fatos["nao_vi"]) == 11
+    assert len(fatos["nao_vi"]) == len(fatos["passos"]) == 13
     assert all(p["falha"] == "sem conexão" for p in fatos["passos"])
 
 
@@ -155,3 +159,106 @@ def test_etapas_de_agora_e_de_antes_do_alerta(alerta, fontes):
     cinco, uma_hora = timedelta(minutes=5), timedelta(hours=1)
     # O antes conta do alerta: a partir de agora, cairia dentro do incidente.
     assert fontes.periodos == [(AGORA - cinco, AGORA), (INICIO - uma_hora - cinco, INICIO - uma_hora)]
+
+
+def test_mudancas_da_aws_agrupadas_por_quem_e_servico(alerta, fontes):
+    delas = [mudanca_aws(30 - n, id=str(n), servico="ec2", quem="solidarytech-iac-apply") for n in range(9)]
+    fontes.aws.entraram = [*delas, mudanca_aws(10, id="mao"), mudanca_aws(5, id="falhou", falha="AccessDenied")]
+
+    fatos = fazer(alerta, fontes)
+
+    grupos = fatos["mudancas_aws"]["grupos"]
+    assert [(g["quem"], g["servico"], g["vezes"]) for g in grupos] == [
+        ("solidarytech-iac-apply", "ec2", 9),
+        ("um usuário da conta", "iam", 1),
+        ("um usuário da conta", "iam", 1),
+    ]
+    assert [m["id"] for m in grupos[0]["ultimas"]] == ["6", "7", "8"] and grupos[0]["acoes"] == {"PutRolePolicy": 9}
+    assert [g["falhas"] for g in grupos] == [[], [], ["AccessDenied"]]
+    assert (grupos[0]["de"], grupos[0]["ate"]) == (delas[0]["quando"], delas[-1]["quando"])
+    assert fatos["nao_vi"] == []
+
+
+def test_exclusao_a_mao_nao_some_entre_mudancas_pequenas(alerta, fontes):
+    depois = [mudanca_aws(20 - n, id=str(n), acao="TagRole") for n in range(18)]
+    fontes.aws.entraram = [mudanca_aws(30, id="apagou", acao="DeleteRolePolicy"), *depois]
+
+    (grupo,) = fazer(alerta, fontes)["mudancas_aws"]["grupos"]
+
+    assert grupo["acoes"] == {"DeleteRolePolicy": 1, "TagRole": 18}
+    assert len(grupo["ultimas"]) == 19 and grupo["ultimas"][0]["id"] == "apagou"
+
+
+def test_de_uma_pessoa_vao_ate_vinte(alerta, fontes):
+    fontes.aws.entraram = [mudanca_aws(30, id=str(n)) for n in range(25)]
+
+    (grupo,) = fazer(alerta, fontes)["mudancas_aws"]["grupos"]
+
+    assert grupo["vezes"] == 25 and [m["id"] for m in grupo["ultimas"]] == [str(n) for n in range(5, 25)]
+
+
+def test_corte_das_mudancas_da_aws_aparece(alerta, fontes):
+    fontes.aws.faltou = "só as 400 mais novas"
+
+    assert fazer(alerta, fontes)["nao_vi"] == ["AWS, mudanças: só as 400 mais novas"]
+
+
+def test_um_banco_sem_resposta_nao_esconde_o_outro(alerta, fontes):
+    fontes.fora = {"banco do donation": FonteFora("ThrottlingException")}
+    fontes.aws.estados["banco do ngo"] = "storage-full"
+
+    fatos = fazer(alerta, fontes)
+
+    assert fatos["bancos"] == {"banco do donation": None, "banco do ngo": "storage-full"}
+    assert fatos["nao_vi"] == ["AWS, estado: banco do donation"]
+
+
+def test_medidas_da_aws_de_agora_e_de_antes(alerta, fontes):
+    def ponto(minutos, valor):
+        return AGORA - timedelta(minutes=minutos), valor
+
+    # O alerta começou há 15 min: o antes é de 75 min atrás.
+    fontes.aws.series = {
+        "banco do donation": {"cpu_pct": [ponto(80, 3.0), ponto(40, 50.0), ponto(5, 91.0)], "conexoes": [ponto(40, 4.0)]},
+        "fila de doações": {"esperando": []},
+    }
+
+    fatos = fazer(alerta, fontes)
+
+    medidas = fatos["medidas_aws"]
+    assert medidas["banco do donation"]["cpu_pct"] == {"agora": 91.0, "antes": 3.0, "pior": 91.0}
+    # Parou de medir há 40 min: um valor velho não pode parecer o de agora.
+    assert medidas["banco do donation"]["conexoes"] == {"agora": None, "antes": None, "pior": None}
+    assert medidas["fila de doações"]["esperando"] == {"agora": None, "antes": None, "pior": None}
+    assert fatos["nao_vi"] == ["AWS, sem medida agora: banco do donation, fila de doações"]
+    (recursos, desde, ate, periodo_s), = fontes.aws.pedidos
+    assert len(recursos) == 4 and periodo_s == 300
+    assert (desde, ate) == (INICIO - timedelta(minutes=65), AGORA)
+
+
+@pytest.mark.parametrize(
+    ("medida", "valores", "pior"),
+    [
+        ("cpu_pct", {50: 97.0, 20: 98.0, 10: 60.0, 5: 22.0}, 98.0),
+        ("disco_livre_gb", {50: 0.1, 20: 1.5, 10: 9.0, 5: 18.0}, 1.5),
+        ("memoria_livre_mb", {15: 40.0, 5: 145.0}, 40.0),
+        # O pico foi antes do alerta: não é dele.
+        ("conexoes", {50: 99.0, 5: 4.0}, 4.0),
+    ],
+)
+def test_pior_valor_desde_o_alerta(alerta, fontes, medida, valores, pior):
+    pontos = [(AGORA - timedelta(minutes=minutos), valor) for minutos, valor in valores.items()]
+    fontes.aws.series = {"banco do ngo": {medida: pontos}}
+
+    visto = fazer(alerta, fontes)["medidas_aws"]["banco do ngo"][medida]
+
+    assert (visto["agora"], visto["pior"]) == (pontos[-1][1], pior)
+
+
+def test_alerta_que_acabou_de_comecar_usa_a_ultima_medida(fontes):
+    alerta = traduzir(mensagem(inicio=AGORA.isoformat()).corpo)
+    fontes.aws.mudancas = lambda desde: ([], "")
+    fontes.mudancas = fontes.terraform = lambda desde: []
+    fontes.aws.series = {"banco do ngo": {"cpu_pct": [(AGORA - timedelta(minutes=9), 91.0)]}}
+
+    assert fazer(alerta, fontes)["medidas_aws"]["banco do ngo"]["cpu_pct"]["pior"] == 91.0

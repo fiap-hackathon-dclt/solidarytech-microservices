@@ -67,10 +67,20 @@ versão. A versão da imagem é um commit do solidarytech-microservices.
 - solidarytech-iac é a AWS: filas, bancos e permissões. O merge só vale quando o Terraform termina. Código que chega \
 antes da permissão de que precisa falha até lá, e ainda por alguns minutos: a AWS já levou quase 5 para aplicar uma.
 - O destroy agendado só derruba o ambiente antes das 7h. O que chega depois não faz nada.
+- mudancas_aws é o que mudou de verdade na AWS, inclusive à mão, agrupado por quem fez e em qual serviço. acoes conta \
+todas. ultimas traz só as 3 mais novas do grupo, ou 20 se foi uma pessoa. ver_mudanca_aws abre uma delas pelo id.
+- Ficam de fora de mudancas_aws, mesmo quando falham: a própria AWS, o Karpenter, os nós e a esteira que publica as \
+imagens. Os últimos 5 minutos também podem faltar: não conclua que nada mudou.
 - Mudança perto do alerta é pista, e não prova: abra e veja se ela toca no que falhou.
 
+OS BANCOS E AS FILAS
+- bancos é o estado dos dois PostgreSQL, e medidas_aws, os números deles e das duas filas, agora e 1 h antes do \
+alerta. pior é o pior valor desde que o alerta começou: um pico que já baixou ainda pode ser a causa. Os bancos são \
+db.t4g.micro. Valor vazio é falta de medida, e não zero. ver_banco_ou_fila mostra a evolução. Num período longo, a CPU é \
+a média de muitos minutos: para ver um pico, peça até 2 h.
+- A fila de falhas (DLQ) recebe a doação que falhou 5 vezes no analytics-service. Ela não volta sozinha.
+
 O QUE VOCÊ NÃO VÊ
-A AWS. O trace mostra a demora e o erro de uma chamada à fila ou aos bancos, e o solidarytech-iac mostra o que foi \
-pedido, mas não o estado de agora nem o que alguém mudou à mão. Se a pista apontar para lá, diga isso em \
-nao_consegui_ver.
+O conteúdo dos bancos, das filas e das tabelas do DynamoDB, e as permissões em vigor: só as mudanças nelas. Também não \
+vê o estado do DynamoDB, do balanceador nem da rede. Se a pista apontar para lá, diga isso em nao_consegui_ver.
 """

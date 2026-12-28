@@ -4,6 +4,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta
 
+from aws import BANCOS, RECURSOS, de_automacao
 from fontes import LIMITE_DE_LINHAS, FonteFora
 
 log = logging.getLogger(__name__)
@@ -18,8 +19,9 @@ TRAFEGO = f"60 * sum by (exported_job) (rate({METRICA}_count{{{DOS_SERVICOS}}}[5
 ERROS = f'60 * sum by (exported_job) (rate({METRICA}_count{{{DOS_SERVICOS}, http_response_status_code=~"5.."}}[5m]))'
 P95 = f"histogram_quantile(0.95, sum by (exported_job, le) (rate({METRICA}_bucket{{{DOS_SERVICOS}}}[5m])))"
 
-# O que ainda não tem fonte: entra nas próximas etapas (ADR 0099).
-SEM_FONTE_AINDA = "AWS (próxima etapa)"
+MAX_POR_GRUPO = 3
+# De uma pessoa, a IA pode abrir quase todas: a que importa pode ser a primeira.
+MAX_DE_PESSOA = 20
 
 
 def fazer(alerta, fontes, agora):
@@ -36,6 +38,9 @@ def fazer(alerta, fontes, agora):
         "eventos": ("cluster, eventos", lambda: _eventos(fontes, desde)),
         "mudancas": ("GitHub, mudanças", lambda: fontes.mudancas(antes)),
         "terraform": ("GitHub, Terraform", lambda: fontes.terraform(antes)),
+        "mudancas_aws": ("AWS, mudanças", lambda: _mudancas_aws(fontes, antes)),
+        "bancos": ("AWS, estado dos bancos", lambda: _bancos(fontes)),
+        "medidas_aws": ("AWS, bancos e filas", lambda: _medidas_aws(fontes, antes, alerta.inicio, agora)),
     }
     fatos = {"passos": [], "nao_vi": []}
     for pergunta, (fonte, responder) in roteiro.items():
@@ -60,10 +65,10 @@ def fazer(alerta, fontes, agora):
                 "duracao_ms": round((time.monotonic() - comeco) * 1000),
             }
         )
+    fatos["nao_vi"] += _lacunas_da_aws(fatos)
     for servico, medida in (fatos["servicos_agora"] or {}).items():
         if medida is None:
             fatos["nao_vi"].append(f"erro e demora do {servico}: sem tráfego para medir")
-    fatos["nao_vi"].append(SEM_FONTE_AINDA)
     return fatos
 
 
@@ -145,6 +150,84 @@ def _eventos(fontes, desde):
             chave = (evento["involvedObject"]["name"], evento["reason"], evento.get("message", "")[:200])
             vezes[chave] += evento.get("count") or 1
     return [{"objeto": o, "motivo": m, "texto": t, "vezes": n} for (o, m, t), n in vezes.most_common(5)]
+
+
+def _mudancas_aws(fontes, desde):
+    mudancas, faltou = fontes.aws.mudancas(desde)
+    grupos = {}
+    # Na subida do ambiente são centenas: uma linha para cada uma esconderia o resto.
+    for m in mudancas:
+        grupos.setdefault((m["quem"], m["servico"], bool(m["falha"])), []).append(m)
+    return {
+        "faltou": faltou,
+        "grupos": [
+            {
+                "quem": quem,
+                "servico": servico,
+                "vezes": len(delas),
+                "de": delas[0]["quando"],
+                "ate": delas[-1]["quando"],
+                "acoes": dict(Counter(m["acao"] for m in delas)),
+                "falhas": sorted({m["falha"] for m in delas} - {""}),
+                "ultimas": [
+                    {c: m[c] for c in ("id", "quando", "acao", "recurso", "falha")}
+                    for m in delas[-(MAX_POR_GRUPO if de_automacao(quem) else MAX_DE_PESSOA) :]
+                ],
+            }
+            for (quem, servico, _), delas in grupos.items()
+        ],
+    }
+
+
+def _bancos(fontes):
+    estados, falhas = {}, []
+    for banco in BANCOS:
+        try:
+            estados[banco] = fontes.aws.estado_do_banco(banco)
+        except FonteFora as erro:
+            estados[banco] = None
+            falhas.append(erro)
+    # O erro de um não pode esconder o estado do outro.
+    if len(falhas) == len(BANCOS):
+        raise falhas[0]
+    return estados
+
+
+def _medidas_aws(fontes, antes, inicio, agora):
+    series = fontes.aws.medidas(list(RECURSOS), antes - CINCO_MIN, agora, 300)
+    return {
+        recurso: {medida: _pontas(medida, pontos, antes, inicio, agora) for medida, pontos in medidas.items()}
+        for recurso, medidas in series.items()
+    }
+
+
+def _pontas(medida, pontos, antes, inicio, agora):
+    # Um banco fora do ar para de medir: o último valor seria velho, e pareceria o de agora.
+    novos = [valor for quando, valor in pontos if quando >= agora - 3 * CINCO_MIN]
+    velhos = [valor for quando, valor in pontos if quando <= antes + CINCO_MIN]
+    # Um pico que já baixou ainda pode ser a causa.
+    no_alerta = [valor for quando, valor in pontos if quando >= inicio - CINCO_MIN] + novos[-1:]
+    pior = min if "livre" in medida else max
+    return {
+        "agora": novos[-1] if novos else None,
+        "antes": velhos[0] if velhos else None,
+        "pior": pior(no_alerta, default=None),
+    }
+
+
+def _lacunas_da_aws(fatos):
+    lacunas = []
+    if fatos["mudancas_aws"] and fatos["mudancas_aws"]["faltou"]:
+        lacunas.append(f"AWS, mudanças: {fatos['mudancas_aws']['faltou']}")
+    sem_estado = [banco for banco, estado in (fatos["bancos"] or {}).items() if estado is None]
+    if sem_estado:
+        lacunas.append(f"AWS, estado: {', '.join(sem_estado)}")
+    sem_medida = [
+        recurso for recurso, medidas in (fatos["medidas_aws"] or {}).items() if any(v["agora"] is None for v in medidas.values())
+    ]
+    if sem_medida:
+        lacunas.append(f"AWS, sem medida agora: {', '.join(sem_medida)}")
+    return lacunas
 
 
 def _hora(texto):

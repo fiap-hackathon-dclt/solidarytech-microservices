@@ -72,13 +72,14 @@ def _motivo(erro):
 
 
 class Fontes:
-    def __init__(self, thanos, loki, cluster, datadog, chaves, github):
+    def __init__(self, thanos, loki, cluster, datadog, chaves, github, aws=None):
         self._thanos = thanos
         self._loki = loki
         self._cluster = cluster
         self._datadog = datadog
         self._chaves = chaves
         self._github = github
+        self.aws = aws
 
     def metricas(self, consulta, instante):
         parametros = urlencode({"query": consulta, "time": instante.timestamp()})
