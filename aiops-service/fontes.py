@@ -2,12 +2,14 @@ import json
 import math
 import os
 import ssl
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from mascara import sem_segredo
+from prazo import com_prazo
 
 TEMPO_LIMITE = 10
 LIMITE_DE_LINHAS = 1000
@@ -16,15 +18,20 @@ MAX_BYTES = 10 * 2**20
 CREDENCIAL = "/var/run/secrets/kubernetes.io/serviceaccount"
 NAMESPACE = 'service_namespace="solidarytech"'
 SO_ERROS = ' | detected_level=~"(?i)error|critical|fatal"'
+# Um pedido pode começar antes do período e terminar depois dele, na fila.
+FOLGA = timedelta(minutes=30)
+MAX_TRACES = 3
+MAX_ETAPAS = 200
 
 
 class FonteFora(Exception):
     """O texto vai para o Slack, em "não consegui ver"."""
 
 
-def _buscar(url, cabecalhos=None, contexto=None):
+def _buscar(url, cabecalhos=None, contexto=None, corpo=None):
     try:
-        with urlopen(Request(url, headers=cabecalhos or {}), timeout=TEMPO_LIMITE, context=contexto) as resposta:
+        pedido = Request(url, corpo, cabecalhos or {})
+        with urlopen(pedido, timeout=TEMPO_LIMITE, context=contexto) as resposta:
             return _ler(resposta)
     except HTTPError as erro:
         raise FonteFora(f"HTTP {erro.code}{_motivo(erro)}") from erro
@@ -53,10 +60,12 @@ def _motivo(erro):
 
 
 class Fontes:
-    def __init__(self, thanos, loki, cluster):
+    def __init__(self, thanos, loki, cluster, datadog, chaves):
         self._thanos = thanos
         self._loki = loki
         self._cluster = cluster
+        self._datadog = datadog
+        self._chaves = chaves
 
     def metricas(self, consulta, instante):
         parametros = urlencode({"query": consulta, "time": instante.timestamp()})
@@ -101,3 +110,88 @@ class Fontes:
                 cabecalhos["Authorization"] = f"Bearer {arquivo.read().strip()}"
             contexto = ssl.create_default_context(cafile=f"{CREDENCIAL}/ca.crt")
         return _buscar(self._cluster + caminho, cabecalhos, contexto)["items"]
+
+    def etapas(self, servicos, desde, ate):
+        filtro = f"service:({' OR '.join(servicos)})"
+        grupos = [{"facet": "service", "limit": 10}, {"facet": "resource_name", "limit": 20}]
+        medidas = [{"aggregation": "count"}, {"aggregation": "pc95", "metric": "@duration"}]
+        falhas = {
+            _quem(grupo): int(grupo["compute"]["c0"])
+            for grupo in self._agregar(f"{filtro} status:error", desde, ate, medidas[:1], grupos)
+        }
+        return [
+            {
+                "servico": grupo["by"]["service"],
+                "etapa": grupo["by"]["resource_name"],
+                "guardadas": int(grupo["compute"]["c0"]),
+                "falhas": falhas.get(_quem(grupo), 0),
+                "p95_ms": _ms(grupo["compute"]["c1"]),
+            }
+            for grupo in self._agregar(filtro, desde, ate, medidas, grupos)
+        ]
+
+    def traces(self, servico, desde, ate, so_erros):
+        # A entrada do serviço: um pedido pela rede, ou uma mensagem da fila.
+        filtro = f"service:{servico} " + ("status:error" if so_erros else "@span.kind:(server OR consumer)")
+        maior = {"aggregation": "max", "metric": "@duration"}
+        lentos = {"facet": "trace_id", "limit": MAX_TRACES, "sort": {"type": "measure", "order": "desc", **maior}}
+        ids = [grupo["by"]["trace_id"] for grupo in self._agregar(filtro, desde, ate, [maior], [lentos])]
+        if not ids:
+            return {}
+        achados = self._spans(
+            "events/search",
+            "search_request",
+            {
+                "filter": _filtro(f"trace_id:({' OR '.join(ids)})", desde - FOLGA, ate + FOLGA),
+                "sort": "timestamp",
+                "page": {"limit": MAX_ETAPAS},
+            },
+        )
+        por_trace = {id: [] for id in ids}
+        for achado in achados:
+            por_trace[achado["attributes"]["trace_id"]].append(_etapa(achado["attributes"]))
+        return por_trace
+
+    def _agregar(self, filtro, desde, ate, medidas, grupos):
+        pedido = {"filter": _filtro(filtro, desde, ate), "compute": medidas, "group_by": grupos}
+        return [grupo["attributes"] for grupo in self._spans("analytics/aggregate", "aggregate_request", pedido)]
+
+    def _spans(self, caminho, tipo, atributos):
+        corpo = json.dumps({"data": {"type": tipo, "attributes": atributos}}).encode()
+        cabecalhos = {"Content-Type": "application/json", **self._chaves}
+        pedir = partial(_buscar, f"{self._datadog}/api/v2/spans/{caminho}", cabecalhos, corpo=corpo)
+        try:
+            # Fora do cluster, a resposta pode vir a conta-gotas, e o limite do urlopen não a segura.
+            return com_prazo(TEMPO_LIMITE, pedir)["data"]
+        except TimeoutError as erro:
+            raise FonteFora(f"não respondeu em {TEMPO_LIMITE} s") from erro
+
+
+def _quem(grupo):
+    return grupo["by"]["service"], grupo["by"]["resource_name"]
+
+
+def _filtro(consulta, desde, ate):
+    return {"query": consulta, "from": desde.isoformat(), "to": ate.isoformat()}
+
+
+# Só os campos listados saem: a etapa inteira traria o IP e a cidade de quem chamou.
+def _etapa(atributos):
+    extras = atributos.get("custom", {})
+    erro = extras.get("error", {})
+    motivos = (extras.get("http", {}).get("status_code"), erro.get("type"), erro.get("message"))
+    return {
+        "id": atributos["span_id"],
+        "pai": atributos["parent_id"],
+        "servico": atributos["service"],
+        "etapa": atributos["resource_name"],
+        "inicio": datetime.fromisoformat(atributos["start_timestamp"]),
+        "ms": _ms(extras["duration"]),
+        "falhou": atributos["status"] == "error",
+        # O código HTTP costuma vir repetido, como tipo do erro.
+        "motivo": " ".join(dict.fromkeys(str(m) for m in motivos if m)),
+    }
+
+
+def _ms(nanossegundos):
+    return round(nanossegundos / 10**6, 1)

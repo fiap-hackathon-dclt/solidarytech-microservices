@@ -1,9 +1,10 @@
 import json
 import logging
 import re
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
-from fontes import LIMITE_DE_LINHAS, FonteFora
+from fontes import LIMITE_DE_LINHAS, MAX_ETAPAS, FonteFora
 from memoria import BRASILIA
 from perguntas import SERVICOS, agrupar
 
@@ -12,6 +13,7 @@ log = logging.getLogger(__name__)
 MAX_LETRAS = 4000
 MAX_SERIES = 20
 PONTOS = 12
+MAX_MOTIVO = 500
 UM_DIA = 24 * 60
 EM_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)")
 # Iguais em todas as séries, ou códigos longos que o pod já identifica.
@@ -40,6 +42,7 @@ def ferramenta(nome, descricao, /, **campos):
 
 
 INICIO = {"type": "integer", "description": "Quantos minutos atrás o período começa."}
+FIM = {"type": "integer", "description": "Quantos minutos atrás ele termina. 0 é agora."}
 
 FERRAMENTAS = [
     ferramenta(
@@ -55,12 +58,20 @@ FERRAMENTAS = [
         servico={"type": "string", "enum": list(SERVICOS)},
         inicio_min=INICIO,
         fim_min={
-            "type": "integer",
-            "description": "Quantos minutos atrás ele termina. 0 é agora. Só voltam as linhas mais novas do período: "
+            **FIM,
+            "description": FIM["description"] + " Só voltam as linhas mais novas do período: "
             "para ver o começo do incidente, termine logo depois dele.",
         },
         contem={"type": "string", "description": "Só linhas com este texto. Vazio traz todas."},
         so_erros={"type": "boolean"},
+    ),
+    ferramenta(
+        "buscar_traces",
+        "Mostra os 3 pedidos mais lentos que passaram por um serviço, etapa por etapa, em todos os serviços.",
+        servico={"type": "string", "enum": list(SERVICOS)},
+        inicio_min=INICIO,
+        fim_min=FIM,
+        so_erros={"type": "boolean", "description": "Só os pedidos em que este serviço falhou."},
     ),
     ferramenta(
         "ver_cluster",
@@ -79,6 +90,7 @@ class Consultas:
         self._permitidas = {
             "consultar_metricas": ("Thanos", self._metricas),
             "buscar_logs": ("Loki", self._logs),
+            "buscar_traces": ("Datadog", self._traces),
             "ver_cluster": ("cluster", self._cluster),
         }
 
@@ -112,12 +124,16 @@ class Consultas:
             linhas.insert(0, f"[cortado: {MAX_SERIES} de {len(series)} séries. Agregue com sum by ou topk]")
         return "\n".join(linhas)
 
-    def _logs(self, servico, inicio_min, fim_min, contem, so_erros):
+    def _periodo(self, servico, inicio_min, fim_min):
         if servico not in SERVICOS:
             raise ValueError(f"serviço {servico} não existe")
         desde, ate = self._atras(inicio_min, UM_DIA), self._atras(fim_min, UM_DIA)
         if desde >= ate:
             raise ValueError(f"inicio_min precisa ser maior que fim_min, e o mais antigo é {UM_DIA}")
+        return desde, ate
+
+    def _logs(self, servico, inicio_min, fim_min, contem, so_erros):
+        desde, ate = self._periodo(servico, inicio_min, fim_min)
         # A palavra é procurada aqui, e não na consulta: assim a IA não escreve nada no LogQL.
         linhas = self._fontes.logs(desde, ate, servico, so_erros)
         achadas = [(s, texto, quando) for s, texto, quando in linhas if contem.casefold() in texto.casefold()]
@@ -131,6 +147,16 @@ class Consultas:
                 for g in agrupar(achadas, 10)
             ]
         )
+
+    def _traces(self, servico, inicio_min, fim_min, so_erros):
+        desde, ate = self._periodo(servico, inicio_min, fim_min)
+        traces = self._fontes.traces(servico, desde, ate, so_erros)
+        if not traces:
+            return "Nenhum trace no período."
+        achados = [_trace(id, etapas) for id, etapas in traces.items()]
+        if sum(map(len, traces.values())) >= MAX_ETAPAS:
+            achados.insert(0, f"[cortado: só as {MAX_ETAPAS} primeiras etapas. Estes traces podem estar incompletos]")
+        return "\n\n".join(achados)
 
     def _cluster(self, tipo, nome):
         caminho, resumir = {
@@ -180,6 +206,26 @@ def _rotulos(metrica):
 
 def _pontos(valores):
     return " ".join(f"{_hora(datetime.fromtimestamp(t, UTC))}={float(v):.4g}" for t, v in valores)
+
+
+def _trace(id, etapas):
+    if not etapas:
+        return f"trace {id}: nenhuma etapa voltou"
+    comeco = min(e["inicio"] for e in etapas)
+    ids = {e["id"] for e in etapas}
+    filhas = defaultdict(list)
+    for etapa in sorted(etapas, key=lambda e: e["inicio"]):
+        # Sem a etapa de cima, que o Datadog pode não ter guardado, ela vai para a raiz.
+        filhas[etapa["pai"] if etapa["pai"] in ids else None].append(etapa)
+
+    def descer(pai, nivel):
+        for e in filhas[pai]:
+            quando = round((e["inicio"] - comeco).total_seconds() * 1000)
+            falha = f" FALHOU: {e['motivo'][:MAX_MOTIVO] or 'sem motivo'}" if e["falhou"] else ""
+            yield f"{'  ' * nivel}{e['servico']} {e['etapa'][:80]}: aos {quando} ms, durou {e['ms']:g} ms{falha}"
+            yield from descer(e["id"], nivel + 1)
+
+    return "\n".join([f"trace {id}, {_hora(comeco)}, {len(etapas)} etapas", *descer(None, 1)])
 
 
 def _hora(momento):

@@ -4,8 +4,8 @@ from datetime import timedelta
 import pytest
 
 from conftest import AGORA
-from consultas import FERRAMENTAS, MAX_LETRAS, MAX_SERIES, Consultas
-from fontes import FonteFora
+from consultas import FERRAMENTAS, MAX_LETRAS, MAX_MOTIVO, MAX_SERIES, Consultas
+from fontes import MAX_ETAPAS, FonteFora
 
 
 def fazer(fontes, ferramenta, /, **argumentos):
@@ -187,3 +187,80 @@ def test_data_impossivel_num_log_nao_esconde_a_linha(fontes):
     _, texto, falha = fazer(fontes, "buscar_logs", **pedido)
 
     assert falha == "" and "2026-02-30T10:00:00Z" in texto
+
+
+def etapa(id, pai, servico, nome, ms, aos=0, falhou=False, motivo=""):
+    inicio = AGORA + timedelta(milliseconds=aos)
+    campos = {"id": id, "pai": pai, "servico": servico, "etapa": nome, "inicio": inicio, "ms": ms}
+    return {**campos, "falhou": falhou, "motivo": motivo}
+
+
+def buscar_traces(fontes, **mudancas):
+    pedido = {"servico": "analytics-service", "inicio_min": 60, "fim_min": 0, "so_erros": False, **mudancas}
+    return fazer(fontes, "buscar_traces", **pedido)
+
+
+def test_trace_mostra_quem_chamou_quem(fontes):
+    fontes.achados = {
+        "ce8c": [
+            etapa("3", "2", "ngo-service", "GET /ngos/<int:ngo_id>", 3.9, aos=215),
+            etapa("1", "0", "donation-service", "POST /donations", 2.4),
+            etapa("2", "1", "analytics-service", "GET", 186.7, aos=33),
+        ]
+    }
+
+    fonte, texto, falha = buscar_traces(fontes)
+
+    assert (fonte, falha) == ("Datadog", "")
+    assert texto.splitlines()[0].endswith("3 etapas")
+    assert texto.splitlines()[1:] == [
+        "  donation-service POST /donations: aos 0 ms, durou 2.4 ms",
+        "    analytics-service GET: aos 33 ms, durou 186.7 ms",
+        "      ngo-service GET /ngos/<int:ngo_id>: aos 215 ms, durou 3.9 ms",
+    ]
+    assert fontes.pedidos == [("analytics-service", False, timedelta(minutes=60), timedelta(0))]
+
+
+def test_trace_mostra_o_motivo_da_falha(fontes):
+    fontes.achados = {"1439": [etapa("1", "0", "volunteer-service", "Query DynamoDB", 270.7, falhou=True, motivo="400 negado")]}
+
+    assert "durou 270.7 ms FALHOU: 400 negado" in buscar_traces(fontes, so_erros=True)[1]
+
+
+def test_etapa_sem_a_de_cima_nao_some(fontes):
+    fontes.achados = {"t": [etapa("9", "8", "ngo-service", "GET /ngos", 5)]}
+
+    assert "ngo-service GET /ngos" in buscar_traces(fontes)[1]
+
+
+def test_sem_trace_a_resposta_diz_isso(fontes):
+    assert buscar_traces(fontes)[1] == "Nenhum trace no período."
+
+
+def test_corte_de_etapas_e_avisado(fontes):
+    muitas = [etapa(str(n), "0", "ngo-service", "SELECT", 1) for n in range(MAX_ETAPAS)]
+    fontes.achados = {"lento": [], "antigo": muitas}
+
+    texto = buscar_traces(fontes)[1]
+
+    assert texto.startswith("[cortado: só as 200 primeiras etapas")
+    assert "trace lento: nenhuma etapa voltou" in texto
+
+
+def test_sem_corte_nao_ha_aviso(fontes):
+    fontes.achados = {"t": [etapa("1", "0", "ngo-service", "GET /ngos", 5)]}
+
+    assert "cortado" not in buscar_traces(fontes)[1]
+
+
+def test_motivo_gigante_da_falha_e_cortado(fontes):
+    fontes.achados = {"t": [etapa("1", "0", "ngo-service", "GET /ngos", 5, falhou=True, motivo="x" * 3000)]}
+
+    assert buscar_traces(fontes)[1].count("x") == MAX_MOTIVO
+
+
+def test_traces_so_dos_nossos_servicos(fontes):
+    _, texto, falha = buscar_traces(fontes, servico="* OR service:x")
+
+    assert texto == "" and "não existe" in falha
+    assert fontes.pedidos == []

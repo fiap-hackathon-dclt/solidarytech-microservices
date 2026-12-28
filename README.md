@@ -18,7 +18,7 @@ O **`donation-service` é o caminho crítico** da plataforma: é onde estão os 
 
 O **`analytics-service` fica fora do caminho crítico**: lê os eventos depois que a doação já foi gravada e respondida. Se ele parar, as doações continuam, e os eventos esperam na fila. As decisões que o desenharam estão nas [ADRs 0009 a 0017](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes).
 
-O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e não decide nada. As decisões estão nas [ADRs 0098 a 0103](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). No cluster, o KEDA cria um pod por alerta ([`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops)); sem alerta, não há pod. Ele fica fora do `docker compose`.
+O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termina. É um auxiliar do analista, e não decide nada. As decisões estão nas [ADRs 0098 a 0106](https://github.com/fiap-hackathon-dclt/.github/tree/main/docs/decisoes). No cluster, o KEDA cria um pod por alerta ([`solidarytech-gitops`](https://github.com/fiap-hackathon-dclt/solidarytech-gitops)); sem alerta, não há pod. Ele fica fora do `docker compose`.
 
 ### Como o `aiops-service` investiga
 
@@ -26,12 +26,13 @@ O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termi
 alerta → fatos, pelo código → a IA pede consultas, e o código as faz → 1 mensagem no Slack
 ```
 
-A IA não acessa nada: ela pede, e o código decide se faz. São três consultas, todas de leitura:
+A IA não acessa nada: ela pede, e o código decide se faz. São quatro consultas, todas de leitura:
 
 | Consulta | O que a IA escolhe | O que o código garante |
 |---|---|---|
 | Métricas, no Thanos | A consulta PromQL inteira | Tem de citar o nome da métrica, ou o namespace `solidarytech`. Voltam até 20 séries |
 | Logs, no Loki | Serviço, período, palavra e só erros ou tudo | Só os nossos quatro serviços, até 1 dia e 1.000 linhas |
+| Traces, no Datadog | Serviço, período e só os pedidos com falha ou todos | Só os nossos quatro serviços, até 1 dia e 3 traces. Só os campos listados: o IP e a cidade de quem chamou nunca saem |
 | Cluster | Deployments, pods ou eventos | Só o namespace `solidarytech`, e só os campos listados: variável de ambiente nunca sai |
 
 Os limites de cada análise ([ADR 0103](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0103-os-guardrails-da-ia-ficam-no-codigo.md)):
@@ -135,6 +136,7 @@ Para as tabelas: `dynamodb scan --table-name SolidaryTechVolunteers --endpoint-u
 | `analytics-service` | `AWS_REGION`, `AWS_SQS_URL`, `AWS_DYNAMODB_TABLE`, `NGO_SERVICE_URL` | sim; sem qualquer uma, o serviço não sobe e diz qual falta |
 | `aiops-service` | `AWS_SQS_URL`, `AWS_DYNAMODB_TABLE`, `SLACK_WEBHOOK_URL`, `THANOS_URL`, `LOKI_URL` | sim; sem qualquer uma, o serviço não sobe e diz qual falta |
 | `aiops-service` | `AWS_REGION`, `KUBERNETES_URL` | não; padrões `us-east-1` e o endereço do cluster onde ele roda |
+| `aiops-service` | `DD_API_KEY`, `DD_APP_KEY`, `DD_SITE` | não; sem as chaves, a análise sai sem os traces e avisa. A `DD_APP_KEY` é a que só lê traces ([ADR 0105](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0105-a-ia-le-os-traces-pela-api-do-datadog.md)). O site padrão é `datadoghq.com` |
 | `aiops-service` | `OPENAI_API_KEY` | não; sem ela, a mensagem sai só com os fatos |
 | `aiops-service` | `OPENAI_MODEL`, `OPENAI_ESFORCO`, `OPENAI_URL` | não; padrões `gpt-6-luna`, `medium` e `https://api.openai.com/v1` |
 | `aiops-service` | `OPENAI_PRECOS` | não; padrão com os preços do `gpt-6-luna`, em US$ por milhão de tokens. Muda junto com o modelo: errado, a IA fica desligada |

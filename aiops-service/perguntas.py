@@ -10,6 +10,7 @@ log = logging.getLogger(__name__)
 
 SERVICOS = ("donation-service", "ngo-service", "volunteer-service", "analytics-service")
 UMA_HORA = timedelta(hours=1)
+CINCO_MIN = timedelta(minutes=5)
 
 METRICA = "http_server_request_duration_seconds"
 DOS_SERVICOS = 'exported_job=~"solidarytech/.*"'
@@ -18,7 +19,7 @@ ERROS = f'60 * sum by (exported_job) (rate({METRICA}_count{{{DOS_SERVICOS}, http
 P95 = f"histogram_quantile(0.95, sum by (exported_job, le) (rate({METRICA}_bucket{{{DOS_SERVICOS}}}[5m])))"
 
 # O que ainda não tem fonte: entra nas próximas etapas (ADR 0099).
-SEM_FONTE_AINDA = "traces, Terraform e AWS (próximas etapas)"
+SEM_FONTE_AINDA = "Terraform e AWS (próximas etapas)"
 
 
 def fazer(alerta, fontes, agora):
@@ -27,6 +28,8 @@ def fazer(alerta, fontes, agora):
     roteiro = {
         "servicos_agora": ("Thanos", lambda: _servicos(fontes, agora)),
         "servicos_antes": ("Thanos, 1 h antes do alerta", lambda: _servicos(fontes, antes)),
+        "etapas_agora": ("Datadog", lambda: fontes.etapas(SERVICOS, agora - CINCO_MIN, agora)),
+        "etapas_antes": ("Datadog, 1 h antes do alerta", lambda: fontes.etapas(SERVICOS, antes - CINCO_MIN, antes)),
         "logs": ("Loki", lambda: _logs(fontes, desde, agora)),
         "deployments": ("cluster, deployments", lambda: _deployments(fontes, desde)),
         "pods": ("cluster, pods", lambda: _pods(fontes, desde)),

@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 import perguntas
-from conftest import AGORA
+from conftest import AGORA, INICIO
 from fontes import FonteFora
 
 
@@ -72,11 +72,11 @@ def test_uma_fonte_fora_nao_derruba_as_outras(alerta, fontes):
 
 def test_todas_as_fontes_fora_ainda_devolve_o_que_faltou(alerta, fontes):
     fora = FonteFora("sem conexão")
-    fontes.fora = dict.fromkeys(("thanos", "loki", "deployments", "pods", "events"), fora)
+    fontes.fora = dict.fromkeys(("thanos", "datadog", "loki", "deployments", "pods", "events"), fora)
 
     fatos = fazer(alerta, fontes)
 
-    assert len(fatos["nao_vi"]) == 7
+    assert len(fatos["nao_vi"]) == 9
     assert all(p["falha"] == "sem conexão" for p in fatos["passos"])
 
 
@@ -143,3 +143,15 @@ def test_so_eventos_da_ultima_hora(alerta, fontes):
     eventos = fazer(alerta, fontes)["eventos"]
 
     assert [(e["motivo"], e["vezes"]) for e in eventos] == [("Unhealthy", 3)]
+
+
+def test_etapas_de_agora_e_de_antes_do_alerta(alerta, fontes):
+    fontes.etapas_antes = []
+
+    fatos = fazer(alerta, fontes)
+
+    assert fatos["etapas_agora"] == fontes.etapas_agora
+    assert fatos["etapas_antes"] == []
+    cinco, uma_hora = timedelta(minutes=5), timedelta(hours=1)
+    # O antes conta do alerta: a partir de agora, cairia dentro do incidente.
+    assert fontes.periodos == [(AGORA - cinco, AGORA), (INICIO - uma_hora - cinco, INICIO - uma_hora)]

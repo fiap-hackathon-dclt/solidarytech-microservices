@@ -8,7 +8,7 @@ import pytest
 
 import perguntas
 import slack
-from conftest import AGORA
+from conftest import AGORA, etapa_medida
 from fontes import FonteFora
 
 WEBHOOK = "https://hooks.exemplo/segredo"
@@ -149,3 +149,73 @@ def test_slack_mudo_nao_passa_do_prazo(monkeypatch):
         slack.enviar(WEBHOOK, "texto")
 
     assert time.monotonic() - comeco < 1
+
+
+def etapas(alerta, fontes):
+    """Só as linhas das etapas."""
+    linhas = montar(alerta, fontes).splitlines()
+    comeco = next(n for n, linha in enumerate(linhas) if linha.startswith("*Etapas"))
+    fim = next(n for n, linha in enumerate(linhas) if linha.startswith("*Logs"))
+    return linhas[comeco:fim]
+
+
+def test_etapas_normais_ocupam_uma_linha(alerta, fontes):
+    # Acima de 100 ms, mas igual a antes: é o normal dela.
+    fontes.etapas_agora = fontes.etapas_antes = [etapa_medida(p95_ms=400)]
+
+    assert etapas(alerta, fontes) == ["*Etapas:* nenhuma com falha ou mais lenta"]
+
+
+def test_so_as_etapas_ruins_aparecem_com_a_pior_primeiro(alerta, fontes):
+    fontes.etapas_antes += [etapa_medida("analytics-service", "GET", falhas=5, p95_ms=27)]
+    fontes.etapas_agora = [
+        etapa_medida("ngo-service", "GET /ngos", p95_ms=9),
+        etapa_medida("ngo-service", "SELECT", p95_ms=2400.0, guardadas=1),
+        etapa_medida("analytics-service", "GET", falhas=5, p95_ms=310),
+        etapa_medida("donation-service", "SQS/SendMessage", falhas=41, p95_ms=5012.3),
+    ]
+
+    assert etapas(alerta, fontes) == [
+        "*Etapas que pedem atenção:*",
+        "• donation, SQS/SendMessage: 41 falhas em 120 guardadas (antes 0), p95 de 5 s (antes 12 ms)",
+        "• analytics, GET: 5 falhas em 120 guardadas (antes 5), p95 de 310 ms (antes 27 ms)",
+        "• ngo, SELECT: p95 de 2,4 s em 1 guardada, sem medida de antes",
+    ]
+
+
+def test_servico_e_etapa_que_sumiram_aparecem(alerta, fontes):
+    fontes.etapas_antes = [
+        etapa_medida("donation-service", "POST /donations"),
+        etapa_medida("donation-service", "SQS/SendMessage"),
+        etapa_medida("ngo-service", "GET /ngos"),
+        etapa_medida("ngo-service", "SELECT", guardadas=88),
+        etapa_medida("ngo-service", "Rara", guardadas=9),
+    ]
+    fontes.etapas_agora = [etapa_medida("ngo-service", "GET /ngos", falhas=1)]
+
+    assert etapas(alerta, fontes) == [
+        "*Etapas que pedem atenção:*",
+        "• donation: nenhuma etapa agora (antes 2)",
+        "• ngo, GET /ngos: 1 falha em 120 guardadas (antes 0), p95 de 12 ms (antes 12 ms)",
+        "• ngo, SELECT: nenhuma agora (antes 88 guardadas)",
+    ]
+
+
+def test_sem_o_antes_a_linha_diz_isso(alerta, fontes):
+    fontes.etapas_antes = []
+
+    assert etapas(alerta, fontes) == ["*Etapas:* nenhuma com falha ou mais lenta, sem medida de antes"]
+
+
+def test_corte_das_etapas_e_avisado(alerta, fontes):
+    fontes.etapas_agora += [etapa_medida("ngo-service", f"GET /{n}", falhas=n) for n in range(1, 9)]
+
+    linhas = etapas(alerta, fontes)
+
+    assert len(linhas) == 7 and "GET /8: 8 falhas" in linhas[1] and linhas[-1] == "• e mais 3"
+
+
+def test_falta_de_trace_nao_vira_tudo_normal(alerta, fontes):
+    fontes.etapas_agora = []
+
+    assert etapas(alerta, fontes) == ["*Etapas:* nenhum trace nos últimos 5 min (antes 1 etapa)"]

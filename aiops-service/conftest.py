@@ -62,6 +62,10 @@ class TabelaFalsa:
         return [linha for (pk, _), linha in self.linhas.items() if pk.startswith(prefixo)]
 
 
+def etapa_medida(servico="donation-service", etapa="SQS/SendMessage", falhas=0, p95_ms=12.0, guardadas=120):
+    return {"servico": servico, "etapa": etapa, "guardadas": guardadas, "falhas": falhas, "p95_ms": p95_ms}
+
+
 class FontesFalsas:
     """Tudo normal; cada teste troca só a resposta que interessa."""
 
@@ -70,8 +74,12 @@ class FontesFalsas:
         self.erros = {}
         self.p95 = dict.fromkeys(perguntas.SERVICOS, 0.006)
         self.linhas = []
+        self.etapas_agora = [etapa_medida()]
+        self.etapas_antes = [etapa_medida()]
+        self.achados = {}
         self.resultado = []
         self.pedidos = []
+        self.periodos = []
         self.objetos = {"deployments": [], "pods": [], "events": []}
         self.fora = {}
 
@@ -91,6 +99,15 @@ class FontesFalsas:
     def series(self, consulta, desde, ate, passo_s):
         self.pedidos.append((consulta, ate - desde, passo_s))
         return self._responder("thanos", self.resultado)
+
+    def etapas(self, servicos, desde, ate):
+        assert servicos == perguntas.SERVICOS
+        self.periodos.append((desde, ate))
+        return self._responder("datadog", self.etapas_agora if ate == AGORA else self.etapas_antes)
+
+    def traces(self, servico, desde, ate, so_erros):
+        self.pedidos.append((servico, so_erros, AGORA - desde, AGORA - ate))
+        return self._responder("datadog", self.achados)
 
     def cluster(self, caminho):
         tipo = caminho.partition("?")[0].rpartition("/")[2]

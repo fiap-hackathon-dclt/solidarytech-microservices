@@ -5,9 +5,10 @@ from unittest.mock import MagicMock
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
+import fontes as modulo_fontes
 import main as modulo
 from conftest import SEM_IA, ModeloFalso, entregar, mensagem, pedir
-from fontes import TEMPO_LIMITE, FonteFora
+from fontes import TEMPO_LIMITE, FonteFora, Fontes
 from main import OBRIGATORIAS, _modelo, _numero, main, processar
 from memoria import HORA, Memoria
 from modelo import IaFora, SemTempo
@@ -19,7 +20,7 @@ def test_alerta_novo_vai_ao_slack_grava_e_apaga(fila, memoria, fontes, slack, ta
 
     slack.assert_called_once()
     assert "não dá para doar" in slack.call_args.args[0]
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 6
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 8
     assert len(tabela.do_tipo("MES#")) == 1
     fila.apagar.assert_called_once()
 
@@ -141,7 +142,7 @@ def test_com_a_ia_sai_uma_mensagem_so_com_a_hipotese(fila, memoria, fontes, slac
     texto = slack.call_args.args[0]
     assert texto.index("*Hipótese* (confiança média)") < texto.index("*Fatos*") < texto.index("*Cluster:*")
     assert "o banco, na AWS" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 7
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 9
     assert tabela.do_tipo("MES#")[0]["custo_usd"] == modelo.gasto
 
 
@@ -188,7 +189,7 @@ def test_sem_a_chave_seguem_os_fatos_com_o_motivo(fila, memoria, fontes, slack, 
 
     texto = slack.call_args.args[0]
     assert texto.startswith("*Fatos:") and "*Sem hipótese:* a chave da OpenAI não está cadastrada" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 6
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 8
 
 
 @pytest.mark.parametrize(
@@ -251,8 +252,15 @@ def test_no_pior_caso_o_aviso_sai_antes_do_fim_do_job(fila, memoria, fontes, sla
         relogio.agora += TEMPO_LIMITE
         raise FonteFora("não respondeu em 10 s")
 
+    def datadog_mudo(*args, **kwargs):
+        # São dois pedidos: o primeiro pode responder no último segundo.
+        relogio.agora += TEMPO_LIMITE
+        muda()
+
     fontes.metricas = fontes.logs = fontes.series = fontes.cluster = muda
-    modelo = ModeloFalso([pedir("ver_cluster", tipo="pods", nome="")] * 9, SemTempo("a OpenAI não respondeu a tempo"))
+    fontes.etapas = fontes.traces = datadog_mudo
+    traces = pedir("buscar_traces", servico="ngo-service", inicio_min=60, fim_min=0, so_erros=False)
+    modelo = ModeloFalso([traces] * 9, SemTempo("a OpenAI não respondeu a tempo"))
     original = modelo.pedir
 
     def devagar(*args):
@@ -267,3 +275,62 @@ def test_no_pior_caso_o_aviso_sai_antes_do_fim_do_job(fila, memoria, fontes, sla
     slack.assert_called_once()
     # O resto do Job: 20 s esperando a fila, 40 s de tabela e 36 s de Slack, com as três tentativas.
     assert relogio.agora - comeco + 96 <= 480 - 60
+
+
+@pytest.fixture
+def abrir_fontes(monkeypatch):
+    for nome in OBRIGATORIAS:
+        monkeypatch.setenv(nome, "http://x")
+    for nome in ("DD_SITE", "DD_API_KEY", "DD_APP_KEY"):
+        monkeypatch.delenv(nome, raising=False)
+    monkeypatch.setattr(modulo, "boto3", MagicMock())
+    monkeypatch.setattr(modulo, "processar", MagicMock())
+    monkeypatch.setattr(modulo, "Fontes", MagicMock())
+    return modulo.Fontes
+
+
+def test_cada_chave_do_datadog_vai_no_seu_lugar(abrir_fontes, monkeypatch):
+    for nome, valor in {"DD_SITE": "datadoghq.eu", "DD_API_KEY": "da-conta", "DD_APP_KEY": "dos-traces"}.items():
+        monkeypatch.setenv(nome, valor)
+
+    main()
+
+    esperado = ("https://api.datadoghq.eu", {"DD-API-KEY": "da-conta", "DD-APPLICATION-KEY": "dos-traces"})
+    assert abrir_fontes.call_args.args[3:] == esperado
+
+
+def test_sem_as_chaves_do_datadog_o_servico_ainda_comeca(abrir_fontes):
+    main()
+
+    assert abrir_fontes.call_args.args[3:] == ("https://api.datadoghq.com", {"DD-API-KEY": "", "DD-APPLICATION-KEY": ""})
+    modulo.processar.assert_called_once()
+
+
+def test_datadog_recusando_a_chave_nao_segura_o_slack(fila, memoria, fontes, slack):
+    fontes.fora = {"datadog": FonteFora("HTTP 401")}
+
+    processar(fila, memoria, fontes, slack, SEM_IA)
+
+    assert "Datadog: HTTP 401" in slack.call_args.args[0]
+    fila.apagar.assert_called_once()
+
+
+@pytest.mark.parametrize("contagens", [(None, 1), ([], 1), ("muitas", 1), (1, None)])
+def test_contagem_estranha_do_datadog_nao_segura_o_slack(fila, memoria, fontes, slack, monkeypatch, contagens):
+    def etapas(*args):
+        # Falhas e total. Só um vem estranho, para uma conferência não cobrir a falta da outra.
+        respostas = iter(contagens)
+
+        def buscar(*args, **kwargs):
+            by = {"service": "ngo-service", "resource_name": "GET /ngos"}
+            return {"data": [{"attributes": {"by": by, "compute": {"c0": next(respostas), "c1": 10**6}}}]}
+
+        monkeypatch.setattr(modulo_fontes, "_buscar", buscar)
+        return Fontes("", "", "", "", {}).etapas(*args)
+
+    fontes.etapas = etapas
+
+    processar(fila, memoria, fontes, slack, SEM_IA)
+
+    assert "Datadog: resposta inesperada" in slack.call_args.args[0]
+    fila.apagar.assert_called_once()
