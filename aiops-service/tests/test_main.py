@@ -20,7 +20,7 @@ def test_alerta_novo_vai_ao_slack_grava_e_apaga(fila, memoria, fontes, slack, ta
 
     slack.assert_called_once()
     assert "não dá para doar" in slack.call_args.args[0]
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 8
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 10
     assert len(tabela.do_tipo("MES#")) == 1
     fila.apagar.assert_called_once()
 
@@ -142,7 +142,7 @@ def test_com_a_ia_sai_uma_mensagem_so_com_a_hipotese(fila, memoria, fontes, slac
     texto = slack.call_args.args[0]
     assert texto.index("*Hipótese* (confiança média)") < texto.index("*Fatos*") < texto.index("*Cluster:*")
     assert "o banco, na AWS" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 9
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 11
     assert tabela.do_tipo("MES#")[0]["custo_usd"] == modelo.gasto
 
 
@@ -189,7 +189,7 @@ def test_sem_a_chave_seguem_os_fatos_com_o_motivo(fila, memoria, fontes, slack, 
 
     texto = slack.call_args.args[0]
     assert texto.startswith("*Fatos:") and "*Sem hipótese:* a chave da OpenAI não está cadastrada" in texto
-    assert len(tabela.do_tipo("ANALISE#msg-1")) == 8
+    assert len(tabela.do_tipo("ANALISE#msg-1")) == 10
 
 
 @pytest.mark.parametrize(
@@ -296,13 +296,13 @@ def test_cada_chave_do_datadog_vai_no_seu_lugar(abrir_fontes, monkeypatch):
     main()
 
     esperado = ("https://api.datadoghq.eu", {"DD-API-KEY": "da-conta", "DD-APPLICATION-KEY": "dos-traces"})
-    assert abrir_fontes.call_args.args[3:] == esperado
+    assert abrir_fontes.call_args.args[3:5] == esperado
 
 
 def test_sem_as_chaves_do_datadog_o_servico_ainda_comeca(abrir_fontes):
     main()
 
-    assert abrir_fontes.call_args.args[3:] == ("https://api.datadoghq.com", {"DD-API-KEY": "", "DD-APPLICATION-KEY": ""})
+    assert abrir_fontes.call_args.args[3:5] == ("https://api.datadoghq.com", {"DD-API-KEY": "", "DD-APPLICATION-KEY": ""})
     modulo.processar.assert_called_once()
 
 
@@ -326,11 +326,33 @@ def test_contagem_estranha_do_datadog_nao_segura_o_slack(fila, memoria, fontes, 
             return {"data": [{"attributes": {"by": by, "compute": {"c0": next(respostas), "c1": 10**6}}}]}
 
         monkeypatch.setattr(modulo_fontes, "_buscar", buscar)
-        return Fontes("", "", "", "", {}).etapas(*args)
+        return Fontes("", "", "", "", {}, "").etapas(*args)
 
     fontes.etapas = etapas
 
     processar(fila, memoria, fontes, slack, SEM_IA)
 
     assert "Datadog: resposta inesperada" in slack.call_args.args[0]
+    fila.apagar.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("trocado", "endereco"), [({}, "https://api.github.com/repos/fiap-hackathon-dclt"), ({"GITHUB_URL": "http://x"}, "http://x")]
+)
+def test_o_endereco_do_github_tem_padrao(abrir_fontes, monkeypatch, trocado, endereco):
+    for nome, valor in trocado.items():
+        monkeypatch.setenv(nome, valor)
+
+    main()
+
+    assert abrir_fontes.call_args.args[5] == endereco
+
+
+@pytest.mark.parametrize("motivo", [FonteFora("HTTP 503"), KeyError("sha")])
+def test_github_fora_nao_segura_o_slack(fila, memoria, fontes, slack, motivo):
+    fontes.fora = {"github": motivo}
+
+    processar(fila, memoria, fontes, slack, SEM_IA)
+
+    assert "GitHub, mudanças: " in slack.call_args.args[0]
     fila.apagar.assert_called_once()

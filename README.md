@@ -26,7 +26,7 @@ O **`aiops-service` não é uma API**: ele nasce com um alerta, trabalha e termi
 alerta → fatos, pelo código → a IA pede consultas, e o código as faz → 1 mensagem no Slack
 ```
 
-A IA não acessa nada: ela pede, e o código decide se faz. São quatro consultas, todas de leitura:
+A IA não acessa nada: ela pede, e o código decide se faz. São cinco consultas, todas de leitura:
 
 | Consulta | O que a IA escolhe | O que o código garante |
 |---|---|---|
@@ -34,6 +34,9 @@ A IA não acessa nada: ela pede, e o código decide se faz. São quatro consulta
 | Logs, no Loki | Serviço, período, palavra e só erros ou tudo | Só os nossos quatro serviços, até 1 dia e 1.000 linhas |
 | Traces, no Datadog | Serviço, período e só os pedidos com falha ou todos | Só os nossos quatro serviços, até 1 dia e 3 traces. Só os campos listados: o IP e a cidade de quem chamou nunca saem |
 | Cluster | Deployments, pods ou eventos | Só o namespace `solidarytech`, e só os campos listados: variável de ambiente nunca sai |
+| Mudanças, no GitHub | Repositório, commit e arquivo | Só `solidarytech-gitops`, `solidarytech-iac` e este, e só o que está na `main`. O e-mail de quem fez o commit nunca sai |
+
+O GitHub é lido sem senha, porque os repositórios são públicos. Nesse modo ele aceita 60 pedidos por hora: cada análise gasta 4, e cada mudança que a IA abre, mais 2. Se acabarem na coleta dos fatos, a mensagem avisa.
 
 Os limites de cada análise ([ADR 0103](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0103-os-guardrails-da-ia-ficam-no-codigo.md)):
 
@@ -138,6 +141,7 @@ Para as tabelas: `dynamodb scan --table-name SolidaryTechVolunteers --endpoint-u
 | `aiops-service` | `AWS_SQS_URL`, `AWS_DYNAMODB_TABLE`, `SLACK_WEBHOOK_URL`, `THANOS_URL`, `LOKI_URL` | sim; sem qualquer uma, o serviço não sobe e diz qual falta |
 | `aiops-service` | `AWS_REGION`, `KUBERNETES_URL` | não; padrões `us-east-1` e o endereço do cluster onde ele roda |
 | `aiops-service` | `DD_API_KEY`, `DD_APP_KEY`, `DD_SITE` | não; sem as chaves, a análise sai sem os traces e avisa. A `DD_APP_KEY` é a que só lê traces ([ADR 0105](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0105-a-ia-le-os-traces-pela-api-do-datadog.md)). O site padrão é `datadoghq.com` |
+| `aiops-service` | `GITHUB_URL` | não; padrão `https://api.github.com/repos/fiap-hackathon-dclt`, a organização onde estão os repositórios lidos |
 | `aiops-service` | `OPENAI_API_KEY` | não; sem ela, a mensagem sai só com os fatos |
 | `aiops-service` | `OPENAI_MODEL`, `OPENAI_ESFORCO`, `OPENAI_URL` | não; padrões `gpt-6-luna`, `medium` e `https://api.openai.com/v1` |
 | `aiops-service` | `OPENAI_PRECOS` | não; padrão com os preços do `gpt-6-luna`, em US$ por milhão de tokens. Muda junto com o modelo: errado, a IA fica desligada |

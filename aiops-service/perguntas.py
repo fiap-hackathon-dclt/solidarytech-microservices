@@ -19,7 +19,7 @@ ERROS = f'60 * sum by (exported_job) (rate({METRICA}_count{{{DOS_SERVICOS}, http
 P95 = f"histogram_quantile(0.95, sum by (exported_job, le) (rate({METRICA}_bucket{{{DOS_SERVICOS}}}[5m])))"
 
 # O que ainda não tem fonte: entra nas próximas etapas (ADR 0099).
-SEM_FONTE_AINDA = "Terraform e AWS (próximas etapas)"
+SEM_FONTE_AINDA = "AWS (próxima etapa)"
 
 
 def fazer(alerta, fontes, agora):
@@ -34,6 +34,8 @@ def fazer(alerta, fontes, agora):
         "deployments": ("cluster, deployments", lambda: _deployments(fontes, desde)),
         "pods": ("cluster, pods", lambda: _pods(fontes, desde)),
         "eventos": ("cluster, eventos", lambda: _eventos(fontes, desde)),
+        "mudancas": ("GitHub, mudanças", lambda: fontes.mudancas(antes)),
+        "terraform": ("GitHub, Terraform", lambda: fontes.terraform(antes)),
     }
     fatos = {"passos": [], "nao_vi": []}
     for pergunta, (fonte, responder) in roteiro.items():

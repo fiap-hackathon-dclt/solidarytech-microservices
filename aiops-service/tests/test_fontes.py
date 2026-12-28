@@ -27,7 +27,7 @@ def responder(monkeypatch):
             return nullcontext(io.StringIO(resposta if isinstance(resposta, str) else json.dumps(resposta)))
 
         monkeypatch.setattr(modulo, "urlopen", urlopen)
-        return Fontes("http://thanos", "http://loki", "http://cluster", "http://datadog", CHAVES)
+        return Fontes("http://thanos", "http://loki", "http://cluster", "http://datadog", CHAVES, "http://github")
 
     return configurar
 
@@ -104,7 +104,7 @@ def test_logs_so_do_nosso_namespace(monkeypatch, servico):
     enderecos = []
     monkeypatch.setattr(modulo, "_buscar", lambda url: enderecos.append(unquote(url)) or {"data": {"result": []}})
 
-    Fontes("http://thanos", "http://loki", "http://cluster", "http://datadog", CHAVES).logs(AGORA, AGORA, servico)
+    Fontes("http://thanos", "http://loki", "http://cluster", "http://datadog", CHAVES, "http://github").logs(AGORA, AGORA, servico)
 
     assert 'service_namespace="solidarytech"' in enderecos[0]
 
@@ -137,7 +137,7 @@ def datadog(monkeypatch):
             return nullcontext(io.StringIO(json.dumps({"data": fila.pop(0)})))
 
         monkeypatch.setattr(modulo, "urlopen", urlopen)
-        return Fontes("http://thanos", "http://loki", "http://cluster", "http://datadog", CHAVES), pedidos
+        return Fontes("http://thanos", "http://loki", "http://cluster", "http://datadog", CHAVES, "http://github"), pedidos
 
     return configurar
 
@@ -246,7 +246,10 @@ def test_recusa_do_datadog_mostra_so_o_codigo(responder):
     assert str(falha.value) == "HTTP 403"
 
 
-def test_datadog_a_conta_gotas_nao_passa_do_prazo(datadog, monkeypatch):
+@pytest.mark.parametrize(
+    "consultar", [lambda f: f.etapas(("ngo-service",), DESDE, AGORA), lambda f: f.mudancas(ANTES)], ids=["datadog", "github"]
+)
+def test_resposta_a_conta_gotas_nao_passa_do_prazo(datadog, monkeypatch, consultar):
     class ContaGotas:
         def read(self, _):
             threading.Event().wait(2)
@@ -258,6 +261,179 @@ def test_datadog_a_conta_gotas_nao_passa_do_prazo(datadog, monkeypatch):
     comeco = time.monotonic()
 
     with pytest.raises(FonteFora, match="não respondeu"):
-        fontes.etapas(("ngo-service",), DESDE, AGORA)
+        consultar(fontes)
 
     assert time.monotonic() - comeco < 1
+
+
+ANTES = datetime(2026, 12, 24, 21, 18, tzinfo=UTC)
+
+
+def commit(versao, mensagem, *pais, quando="2026-12-24T22:09:45Z", **extras):
+    pessoa = {"name": "Alguém", "email": "alguem@exemplo.org", "date": quando}
+    return {
+        "sha": versao.ljust(40, "0"),
+        "commit": {"message": mensagem, "author": pessoa, "committer": pessoa},
+        "author": {"login": "alguem"},
+        "parents": [{"sha": pai.ljust(40, "0")} for pai in pais],
+        **extras,
+    }
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """Cada resposta vale para os endereços com aquele pedaço; o resto vem vazio."""
+
+    def configurar(respostas):
+        pedidos = []
+
+        def urlopen(pedido, timeout, context=None):
+            # As chaves são do Datadog: o GitHub não pode recebê-las.
+            assert not set(CHAVES.values()) & set(pedido.headers.values())
+            endereco = unquote(pedido.full_url)
+            pedidos.append(endereco)
+            resposta = next((r for pedaco, r in respostas.items() if pedaco in endereco), [])
+            if isinstance(resposta, Exception):
+                raise resposta
+            return nullcontext(io.StringIO(json.dumps(resposta)))
+
+        monkeypatch.setattr(modulo, "urlopen", urlopen)
+        return Fontes("http://thanos", "http://loki", "http://cluster", "http://datadog", CHAVES, "http://github"), pedidos
+
+    return configurar
+
+
+def test_mudancas_sao_so_o_que_entrou_na_main(github):
+    merge = "Merge pull request #30 from org/ramo\n\nfeat(infra): índice por ONG"
+    fontes, pedidos = github(
+        {
+            "iac/commits": [
+                commit("cccccc3", merge, "aaaaaa1", "bbbbbb2"),
+                commit("bbbbbb2", "de dentro do PR", "aaaaaa1"),
+                commit("aaaaaa1", "ci: direto na main", "fora000", quando="2026-12-24T21:30:00Z"),
+            ],
+            "gitops/commits": [
+                commit("ddddddd", f"chore: promote x to {'30d46421e3'.ljust(40, 'f')}\n\nOrigem", quando="2026-12-24T22:00:00Z")
+            ],
+        }
+    )
+
+    achadas = fontes.mudancas(ANTES)
+
+    assert achadas == [
+        {"repositorio": "solidarytech-iac", "versao": "aaaaaa1", "quando": "2026-12-24T21:30:00Z", "titulo": "ci: direto na main"},
+        {"repositorio": "solidarytech-gitops", "versao": "ddddddd", "quando": "2026-12-24T22:00:00Z", "titulo": "chore: promote x to 30d4642"},
+        {
+            "repositorio": "solidarytech-iac",
+            "versao": "cccccc3",
+            "quando": "2026-12-24T22:09:45Z",
+            "titulo": "feat(infra): índice por ONG (PR #30)",
+        },
+    ]
+    assert pedidos == [
+        f"http://github/{repositorio}/commits?sha=main&since=2026-12-24T21:18:00Z&per_page=100"
+        for repositorio in modulo.REPOSITORIOS
+    ]
+
+
+def execucao(nome, fim="2026-12-24T22:20:28Z", resultado="success", evento="push"):
+    return {
+        "name": nome,
+        "head_sha": "247f0a8".ljust(40, "0"),
+        "run_started_at": "2026-12-24T22:09:49Z",
+        "updated_at": fim,
+        "status": "completed" if resultado else "in_progress",
+        "conclusion": resultado,
+        "event": evento,
+        "actor": {"login": "alguem"},
+    }
+
+
+def test_terraform_traz_o_que_mexeu_na_aws_no_periodo(github):
+    antiga = "2026-12-24T20:00:00Z"
+    execucoes = [
+        execucao("rodando", fim=antiga, resultado=None),
+        execucao("aplicou"),
+        execucao("plan", evento="pull_request"),
+        execucao("de antes", fim=antiga),
+    ]
+    fontes, pedidos = github({"actions/runs": {"workflow_runs": execucoes}})
+
+    aplicou = {"versao": "247f0a8", "comecou": "2026-12-24T22:09:49Z"}
+    assert fontes.terraform(ANTES) == [
+        {"nome": "aplicou", **aplicou, "terminou": "2026-12-24T22:20:28Z", "resultado": "success"},
+        {"nome": "rodando", **aplicou, "terminou": None, "resultado": "in_progress"},
+    ]
+    assert "solidarytech-iac/actions/runs?created=>=2026-12-23T21:18:00Z" in pedidos[0]
+
+
+def test_destroy_agendado_que_nao_derrubou_nada_fica_de_fora(github):
+    execucoes = [
+        execucao("rodando", resultado=None, evento="schedule"),
+        execucao("chegou de dia", evento="schedule"),
+        execucao("parou no meio", resultado="failure", evento="schedule"),
+        execucao("à mão", evento="workflow_dispatch"),
+    ]
+    fontes, _ = github({"actions/runs": {"workflow_runs": execucoes}})
+
+    nomes = [execucao["nome"] for execucao in fontes.terraform(ANTES)]
+    assert nomes == ["à mão", "parou no meio (agendado)", "rodando (agendado)"]
+
+
+def test_execucao_sem_nome_sai_com_o_arquivo(github):
+    sem_nome = {**execucao(None), "path": ".github/workflows/x.yml"}
+    fontes, _ = github({"actions/runs": {"workflow_runs": [sem_nome]}})
+
+    assert fontes.terraform(ANTES)[0]["nome"] == ".github/workflows/x.yml"
+
+
+def test_mudanca_aberta_sai_so_com_os_campos_da_lista(github):
+    arquivos = [
+        {"filename": "infra/iam.tf", "additions": 9, "deletions": 2, "patch": f"+ {VAZOU}", "blob_url": "http://x"},
+        {"filename": "logo.png", "additions": 0, "deletions": 0},
+    ]
+    respostas = {
+        "solidarytech-gitops/compare/main...247f0a8": {"ahead_by": 0},
+        "solidarytech-gitops/commits/247f0a8": commit("247f0a8", "ci: x", files=arquivos),
+    }
+    fontes, _ = github(respostas)
+
+    aberta = fontes.mudanca("solidarytech-gitops", "247f0a8")
+
+    assert aberta == {
+        "versao": "247f0a8",
+        "quando": "2026-12-24T22:09:45Z",
+        "titulo": "ci: x",
+        "arquivos": [
+            {"nome": "infra/iam.tf", "mais": 9, "menos": 2, "diff": "+ login recusado, password=[segredo]"},
+            {"nome": "logo.png", "mais": 0, "menos": 0, "diff": ""},
+        ],
+    }
+
+
+@pytest.mark.parametrize(("comparacao", "erro"), [({"ahead_by": 2}, FonteFora), ({}, KeyError)])
+def test_commit_fora_da_main_nao_e_aberto(github, comparacao, erro):
+    fontes, pedidos = github({"compare": comparacao, "commits": commit("66d30c3", "texto de fora", files=[])})
+
+    with pytest.raises(erro):
+        fontes.mudanca("solidarytech-iac", "66d30c3")
+
+    assert len(pedidos) == 1
+
+
+@pytest.mark.parametrize(("restam", "motivo"), [("0", "acabaram os pedidos desta hora, 60 sem senha"), ("41", "HTTP 403")])
+def test_recusa_do_github_diz_o_motivo_sem_o_nosso_ip(github, restam, motivo):
+    corpo = io.BytesIO(json.dumps({"message": "API rate limit exceeded for 203.0.113.7."}).encode())
+    fontes, _ = github({"commits": HTTPError("http://github", 403, "", {"x-ratelimit-remaining": restam}, corpo)})
+
+    with pytest.raises(FonteFora) as falha:
+        fontes.mudancas(ANTES)
+
+    assert str(falha.value) == motivo
+
+
+def test_github_sem_conexao_segue_com_o_motivo(github):
+    fontes, _ = github({"commits": URLError(ConnectionRefusedError())})
+
+    with pytest.raises(FonteFora, match="sem conexão"):
+        fontes.mudancas(ANTES)

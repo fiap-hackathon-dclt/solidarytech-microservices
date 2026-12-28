@@ -53,7 +53,18 @@ quantas ficaram no Datadog, e não o total; falhas e p95_ms saem só delas. Com 
 taxa de erro e volume vêm das métricas.
 - Etapa sem trace não é etapa parada. O último minuto pode ainda não ter chegado.
 
+O QUE MUDOU
+- Nos fatos, mudancas é o que entrou na main de 1 h antes do alerta até agora, e terraform são as execuções que \
+mudam a AWS. ver_mudanca abre uma delas pela versao e mostra as linhas alteradas.
+- solidarytech-microservices é o código dos serviços. Ele só chega ao cluster quando o solidarytech-gitops promove a \
+versão. A versão da imagem é um commit do solidarytech-microservices.
+- solidarytech-iac é a AWS: filas, bancos e permissões. O merge só vale quando o Terraform termina. Código que chega \
+antes da permissão de que precisa falha até lá, e ainda por alguns minutos: a AWS já levou quase 5 para aplicar uma.
+- O destroy agendado só derruba o ambiente antes das 7h. O que chega depois não faz nada.
+- Mudança perto do alerta é pista, e não prova: abra e veja se ela toca no que falhou.
+
 O QUE VOCÊ NÃO VÊ
-GitHub, Terraform e AWS. O trace mostra a demora e o erro de uma chamada à fila ou aos bancos, mas não a \
-configuração nem as permissões deles. Se a pista apontar para lá, diga isso em nao_consegui_ver.
+A AWS. O trace mostra a demora e o erro de uma chamada à fila ou aos bancos, e o solidarytech-iac mostra o que foi \
+pedido, mas não o estado de agora nem o que alguém mudou à mão. Se a pista apontar para lá, diga isso em \
+nao_consegui_ver.
 """

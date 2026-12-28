@@ -252,3 +252,68 @@ def test_acoes_da_ia_nao_conseguem_chamar_o_canal(alerta, fontes, mudancas):
     linhas = "\n".join(acoes(alerta, fontes, **mudancas))
 
     assert "&lt;!channel&gt;" in linhas and "<!channel>" not in linhas
+
+
+def mudou(minutos, titulo="fix: x", repositorio="solidarytech-iac"):
+    return {"repositorio": repositorio, "versao": "247f0a8", "quando": _ha(minutos), "titulo": titulo}
+
+
+def rodou(minutos, resultado="success", terminou=5):
+    fim = None if terminou is None else _ha(terminou)
+    return {"nome": "IaC — Apply", "versao": "247f0a8", "comecou": _ha(minutos), "terminou": fim, "resultado": resultado}
+
+
+def _ha(minutos):
+    return (AGORA - timedelta(minutes=minutos)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _as(minutos):
+    return slack._desde(AGORA - timedelta(minutes=minutos), AGORA)
+
+
+def mudancas(texto):
+    linhas = texto.splitlines()
+    comeco = next(n for n, linha in enumerate(linhas) if linha.startswith("*Mudanças"))
+    return [linhas[comeco], *(linha for linha in linhas[comeco + 1 :] if linha.startswith("•"))]
+
+
+def test_mudancas_e_terraform_na_ordem_do_relogio(alerta, fontes):
+    fontes.entraram = [mudou(30, "feat: <!channel> (PR #30)"), mudou(20, "chore: promote", "solidarytech-gitops")]
+    fontes.execucoes = [rodou(25), rodou(24, "failure"), rodou(23, "timed_out"), rodou(10, "in_progress", None)]
+
+    assert mudancas(montar(alerta, fontes)) == [
+        "*Mudanças, desde 1 h antes do alerta:*",
+        "• e mais 1 antes destas",
+        f"• {_as(25)}, Terraform, IaC — Apply: terminou bem às {_as(5)}",
+        f"• {_as(24)}, Terraform, IaC — Apply: falhou às {_as(5)}",
+        f"• {_as(23)}, Terraform, IaC — Apply: timed_out às {_as(5)}",
+        f"• {_as(20)}, solidarytech-gitops: chore: promote",
+        f"• {_as(10)}, Terraform, IaC — Apply: ainda não terminou",
+    ]
+
+
+def test_titulo_de_mudanca_nao_chama_o_canal(alerta, fontes):
+    fontes.entraram = [mudou(30, "feat: <!channel>")]
+
+    assert mudancas(montar(alerta, fontes))[1] == f"• {_as(30)}, solidarytech-iac: feat: &lt;!channel&gt;"
+
+
+def test_nenhuma_mudanca_e_dito(alerta, fontes):
+    assert "*Mudanças:* nenhuma desde 1 h antes do alerta" in montar(alerta, fontes)
+
+
+def test_sem_ver_o_github_nao_diz_que_nada_mudou(alerta, fontes):
+    fontes.fora = {"github": FonteFora("acabaram os pedidos desta hora, 60 sem senha")}
+
+    texto = montar(alerta, fontes)
+
+    assert "*Mudanças" not in texto
+    assert "GitHub, mudanças: acabaram os pedidos" in texto and "GitHub, Terraform: acabaram os pedidos" in texto
+
+
+@pytest.mark.parametrize("visto", ["mudancas", "terraform"])
+def test_vendo_so_metade_do_github_nao_diz_que_nada_mudou(alerta, fontes, visto):
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos[visto] = None
+
+    assert "*Mudanças" not in slack.montar(alerta, fatos, AGORA)

@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import ssl
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -22,6 +23,9 @@ SO_ERROS = ' | detected_level=~"(?i)error|critical|fatal"'
 FOLGA = timedelta(minutes=30)
 MAX_TRACES = 3
 MAX_ETAPAS = 200
+REPOSITORIOS = ("solidarytech-gitops", "solidarytech-iac", "solidarytech-microservices")
+CABECALHOS_GITHUB = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+UM_DIA = timedelta(days=1)
 
 
 class FonteFora(Exception):
@@ -43,6 +47,14 @@ def _buscar(url, cabecalhos=None, contexto=None, corpo=None):
         raise FonteFora("resposta inválida") from erro
 
 
+def _buscar_fora(url, cabecalhos, corpo=None):
+    # Fora do cluster, a resposta pode vir a conta-gotas, e o limite do urlopen não a segura.
+    try:
+        return com_prazo(TEMPO_LIMITE, partial(_buscar, url, cabecalhos, corpo=corpo))
+    except TimeoutError as erro:
+        raise FonteFora(f"não respondeu em {TEMPO_LIMITE} s") from erro
+
+
 def _ler(resposta):
     corpo = resposta.read(MAX_BYTES + 1)
     if len(corpo) > MAX_BYTES:
@@ -60,12 +72,13 @@ def _motivo(erro):
 
 
 class Fontes:
-    def __init__(self, thanos, loki, cluster, datadog, chaves):
+    def __init__(self, thanos, loki, cluster, datadog, chaves, github):
         self._thanos = thanos
         self._loki = loki
         self._cluster = cluster
         self._datadog = datadog
         self._chaves = chaves
+        self._github = github
 
     def metricas(self, consulta, instante):
         parametros = urlencode({"query": consulta, "time": instante.timestamp()})
@@ -159,12 +172,60 @@ class Fontes:
     def _spans(self, caminho, tipo, atributos):
         corpo = json.dumps({"data": {"type": tipo, "attributes": atributos}}).encode()
         cabecalhos = {"Content-Type": "application/json", **self._chaves}
-        pedir = partial(_buscar, f"{self._datadog}/api/v2/spans/{caminho}", cabecalhos, corpo=corpo)
+        return _buscar_fora(f"{self._datadog}/api/v2/spans/{caminho}", cabecalhos, corpo)["data"]
+
+    def mudancas(self, desde):
+        achadas = []
+        for repositorio in REPOSITORIOS:
+            commits = self._no_github(f"{repositorio}/commits", sha="main", since=_utc(desde), per_page=100)
+            por_versao = {commit["sha"]: commit for commit in commits}
+            # De pai em pai, a partir do mais novo: os commits de dentro de um PR ficam de fora.
+            versao = commits[0]["sha"] if commits else ""
+            while versao in por_versao:
+                commit = por_versao[versao]
+                achadas.append({"repositorio": repositorio, **_mudanca(commit)})
+                versao = commit["parents"][0]["sha"] if commit["parents"] else ""
+        return sorted(achadas, key=lambda mudanca: mudanca["quando"])
+
+    def terraform(self, desde):
+        # Desde a véspera: refazer uma execução antiga muda a hora do fim, e não a da criação.
+        filtro = {"created": f">={_utc(desde - UM_DIA)}", "per_page": 100, "exclude_pull_requests": "true"}
+        execucoes = self._no_github("solidarytech-iac/actions/runs", **filtro)["workflow_runs"]
+        return [
+            {
+                "nome": (execucao["name"] or execucao["path"]) + (" (agendado)" if execucao["event"] == "schedule" else ""),
+                "versao": execucao["head_sha"][:7],
+                "comecou": execucao["run_started_at"],
+                "terminou": execucao["updated_at"] if execucao["conclusion"] else None,
+                "resultado": execucao["conclusion"] or execucao["status"],
+            }
+            for execucao in reversed(execucoes)
+            # Num PR só roda o plan, que não muda nada.
+            if execucao["event"] != "pull_request"
+            # O destroy agendado que chega de dia termina bem sem derrubar nada (desafio 0021).
+            and (execucao["event"], execucao["conclusion"]) != ("schedule", "success")
+            and (not execucao["conclusion"] or execucao["updated_at"] >= _utc(desde))
+        ]
+
+    def mudanca(self, repositorio, versao):
+        # O GitHub entrega também o commit de um PR que qualquer pessoa abriu: só vale o que está na main.
+        if self._no_github(f"{repositorio}/compare/main...{versao}")["ahead_by"] != 0:
+            raise FonteFora("esta versão não está na main")
+        commit = self._no_github(f"{repositorio}/commits/{versao}")
+        arquivos = [
+            {"nome": a["filename"], "mais": a["additions"], "menos": a["deletions"], "diff": a.get("patch", "")}
+            for a in commit["files"]
+        ]
+        return {**_mudanca(commit), "arquivos": arquivos}
+
+    def _no_github(self, caminho, **parametros):
         try:
-            # Fora do cluster, a resposta pode vir a conta-gotas, e o limite do urlopen não a segura.
-            return com_prazo(TEMPO_LIMITE, pedir)["data"]
-        except TimeoutError as erro:
-            raise FonteFora(f"não respondeu em {TEMPO_LIMITE} s") from erro
+            return _buscar_fora(f"{self._github}/{caminho}?{urlencode(parametros)}", CABECALHOS_GITHUB)
+        except FonteFora as erro:
+            recusa = erro.__cause__
+            if isinstance(recusa, HTTPError) and recusa.headers.get("x-ratelimit-remaining") == "0":
+                raise FonteFora("acabaram os pedidos desta hora, 60 sem senha") from erro
+            raise
 
 
 def _quem(grupo):
@@ -191,6 +252,23 @@ def _etapa(atributos):
         # O código HTTP costuma vir repetido, como tipo do erro.
         "motivo": " ".join(dict.fromkeys(str(m) for m in motivos if m)),
     }
+
+
+# Só os campos listados saem: o commit inteiro traria o e-mail de quem o fez.
+def _mudanca(commit):
+    linhas = [linha for linha in commit["commit"]["message"].splitlines() if linha.strip()]
+    pr = re.match(r"Merge pull request (#\d+)", linhas[0])
+    # Num merge, o título do PR é a segunda linha.
+    titulo = f"{linhas[1]} (PR {pr[1]})" if pr and len(linhas) > 1 else linhas[0]
+    return {
+        "versao": commit["sha"][:7],
+        "quando": commit["commit"]["committer"]["date"],
+        "titulo": re.sub(r"\b([0-9a-f]{7})[0-9a-f]{33}\b", r"\1", titulo)[:200],
+    }
+
+
+def _utc(momento):
+    return momento.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _ms(nanossegundos):
