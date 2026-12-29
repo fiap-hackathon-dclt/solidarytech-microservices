@@ -27,7 +27,6 @@ jobs:
       working-directory: aiops-service
       ecr-repository: solidarytech/aiops-service
       publish: true
-      reports-bucket: ${{ vars.REPORTS_BUCKET }}
       no-cache-stages: runtime
     secrets:
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
