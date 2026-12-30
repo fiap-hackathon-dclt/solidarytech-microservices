@@ -701,45 +701,53 @@ def dos_prs(texto):
     return linhas[comeco : linhas.index("", comeco)]
 
 
-def test_cada_pr_sai_com_o_parecer_e_o_link(alerta, fontes):
-    vistos = [parecer(qual="causa"), parecer(NGO, "nao_sei", "", no_ar=True, em_parte=True), parecer(qual="nao_analisado", motivo="HTTP 403")]
+def test_so_o_pr_que_pode_ter_relacao_sai_descrito(alerta, fontes):
+    vistos = [parecer(qual="causa"), parecer(NGO, "nao_sei", "", no_ar=True, em_parte=True), parecer(), parecer(em_parte=True)]
+    vistos.append(parecer(qual="nao_analisado", motivo="HTTP 403"))
     fatos = perguntas.fazer(alerta, fontes, AGORA)
     fatos["prs"]["sobraram"] = 2
 
     assert dos_prs(calmo(alerta, fatos, confianca="alta", prs=vistos)) == [
-        "*PRs analisados pela IA:*",
+        "*PRs que podem ter relação:*",
         f"• <{LINK}|{IAC}>: *causa*. só muda a role &lt;!channel&gt;",
         f"• {NGO}, no ar, visto em parte: não dá para dizer",
-        f"• <{LINK}|{IAC}>: *não analisado*. HTTP 403",
-        "• e mais 2 da última hora, sem análise",
+        f"• a IA analisou mais 2 (1 só em parte) e não achou relação com o problema; sem análise: <{LINK}|{IAC}>; mais 2 da última hora, sem análise",
     ]
 
 
+@pytest.mark.parametrize("confianca", ["alta", "media", "baixa", "sem_hipotese", "alarme_falso"])
 @pytest.mark.parametrize(
-    ("qual", "em_parte", "sobraram", "resumo"),
-    [("sem_relacao", False, 0, True), ("sem_relacao", False, 1, False), ("sem_relacao", True, 0, False), ("nao_analisado", False, 0, False)],
+    ("vistos", "sobraram", "resumo"),
+    [
+        ([parecer(), parecer()], 0, "a IA analisou 2 e não achou relação com o problema"),
+        ([parecer(), parecer(em_parte=True)], 0, "a IA analisou 2 (1 só em parte) e não achou relação com o problema"),
+        ([parecer()], 1, "a IA analisou 1 e não achou relação com o problema; mais 1 da última hora, sem análise"),
+        ([parecer(qual="nao_analisado"), parecer(NGO, "nao_analisado", em_parte=True)], 0, f"sem análise: <{LINK}|{IAC}>, {NGO}"),
+    ],
 )
-def test_no_alarme_falso_os_prs_so_resumem_quando_todos_foram_vistos(alerta, fontes, qual, em_parte, sobraram, resumo):
+def test_sem_pr_com_relacao_sai_uma_linha_so(alerta, fontes, vistos, sobraram, resumo, confianca):
     fatos = perguntas.fazer(alerta, fontes, AGORA)
     fatos["prs"]["sobraram"] = sobraram
 
-    linhas = dos_prs(calmo(alerta, fatos, prs=[parecer(), parecer(qual=qual, em_parte=em_parte)]))
+    assert dos_prs(calmo(alerta, fatos, confianca=confianca, prs=vistos)) == [f"*PRs:* {resumo}"]
 
-    assert (linhas == ["*PRs analisados pela IA:* 2, nenhum com relação"]) is resumo
+
+def test_so_com_suspeitos_nao_sobra_linha_de_resto(alerta, fontes):
+    assert len(dos_prs(calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", prs=[parecer(qual="causa")]))) == 2
 
 
 def test_cada_pr_diz_quando_entrou_e_quando_chegou(alerta, fontes):
     ontem = AGORA - timedelta(days=1)
     vistos = [
         parecer(qual="causa", motivo="", quando=_ha(9), no_cluster=_ha(5), em_parte=True),
-        parecer(NGO, motivo="", quando=ontem.isoformat(), no_ar=True),
+        parecer(NGO, "nao_sei", "", quando=ontem.isoformat(), no_ar=True),
     ]
 
     linhas = dos_prs(calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", prs=vistos))
 
     assert linhas[1:] == [
         f"• <{LINK}|{IAC}>, entrou às {_as(9)}, no cluster às {_as(5)}, visto em parte: *causa*",
-        f"• {NGO}, entrou às {ontem.astimezone(slack.BRASILIA):%Hh%M de %d/%m}, no ar: sem relação",
+        f"• {NGO}, entrou às {ontem.astimezone(slack.BRASILIA):%Hh%M de %d/%m}, no ar: não dá para dizer",
     ]
 
 
@@ -760,7 +768,3 @@ def test_so_reverter_ja_e_recomendacao_e_a_correcao_sai_limpa(alerta, fontes):
     texto = calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", reverter=IAC, correcao="<!channel>")
 
     assert f"• *Agora:* reverter o <{LINK}|{IAC}>.\n• *Depois, com calma:* &lt;!channel&gt;\n" in texto
-
-
-def test_na_falha_real_cada_pr_sai_mesmo_sem_relacao(alerta, fontes):
-    assert len(dos_prs(calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", prs=[parecer(), parecer()]))) == 3

@@ -47,7 +47,7 @@ Mudança é o que mais causa falha, e por isso **toda análise avalia os PRs rec
 - **Código dos serviços:** só conta quando chega ao cluster, promovido no `solidarytech-gitops` ou de carona na promoção de um PR mais novo. As promoções do próprio `aiops-service` ficam de fora
 - **PR grande:** a IA recebe até 12.000 letras de cada um, com o código antes dos testes e da documentação. Se faltou código, ele sai como "visto em parte"
 - **As marcas:** "entrou às" é a hora em que o PR entrou na `main` ou, no código dos serviços, a da promoção. "No ar" é a versão que está no cluster, e "no cluster às" é a hora em que a mudança chegou aos pods. Na lista de PRs, só a versão do serviço do alerta leva "no ar", sem hora. Na lista de mudanças, a versão promovida sai com a hora, ou só com "no ar" se outra mudança do `solidarytech-gitops` entrou no meio. Sem marca, o código não conseguiu afirmar, e isso não quer dizer que a mudança não chegou
-- **Se ela esquecer um,** o código cobra uma vez. O que ficar sem parecer sai como "não analisado"
+- **Se ela esquecer um,** o código cobra uma vez. O que ficar sem parecer sai com o link, como "sem análise"
 
 Da AWS, o código pergunta três coisas antes de chamar a IA ([ADR 0107](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0107-a-ia-le-a-aws-pela-role-do-pod.md)): o que mudou desde 1 h antes do alerta, o estado dos bancos e as medidas dos bancos e das filas. O CloudTrail pode levar cerca de 5 min para mostrar uma mudança.
 
@@ -77,7 +77,7 @@ Os limites de cada análise ([ADR 0103](https://github.com/fiap-hackathon-dclt/.
 - **O código descarta a recomendação** com comando ou link, que cite um PR fora dos fatos ou que mande reverter, no campo próprio ou no texto, um PR que a IA não apontou como causa. O nome e o link do PR a reverter são escritos pelo código
 - **A partir de US$ 4 gastos,** cada mensagem traz um aviso. O total fica na tabela `SolidaryTechAIOps`
 
-A mensagem traz uma linha por assunto. Os avisos do cluster, a lista de mudanças e a dos PRs só viram um resumo quando a IA diz que é alarme falso e o código também não vê problema. As evidências saem com uma hipótese. Cada passo da análise fica 30 dias na tabela `SolidaryTechAIOps`.
+A mensagem traz uma linha por assunto. Os avisos do cluster e a lista de mudanças só viram um resumo quando a IA diz que é alarme falso e o código também não vê problema. Dos PRs analisados, só sai descrito o que é causa ou pode ser: os outros viram uma contagem. As evidências saem com uma hipótese. Na tabela `SolidaryTechAIOps`, o parecer de cada PR fica 1 ano, e cada passo da análise, 30 dias.
 
 Se a IA falhar, faltar a chave ou estourar o tempo, a mensagem sai só com os fatos e diz o motivo.
 
