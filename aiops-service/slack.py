@@ -29,7 +29,8 @@ APAGA = re.compile(r"^(?:Delete|Remove|Revoke|Detach|Terminate|Stop|Disable|Sche
 # O que o CloudTrail leva para mostrar uma mudança.
 ATRASO_DA_AWS = timedelta(minutes=5)
 PR = re.compile(r"PR #(\d+) do ([\w-]+)")
-PARECER = {"causa": "*causa*", "sem_relacao": "sem relação", "nao_sei": "não dá para dizer", "nao_analisado": "*não analisado*"}
+# Só estes saem descritos: os outros viram uma contagem.
+PARECER = {"causa": "*causa*", "nao_sei": "não dá para dizer"}
 # O banco segue atendendo enquanto faz o backup do dia.
 BANCO_NO_AR = ("available", "backing-up")
 FILA_DE_FALHAS = "fila de falhas"
@@ -88,7 +89,7 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
     nao_vi = fatos["nao_vi"] + _nao_viu(diagnostico)
     linhas = [
         f"*{tipo}: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
-        *(_diagnostico(diagnostico, fatos, agora, detalhar) if diagnostico else []),
+        *(_diagnostico(diagnostico, fatos, agora) if diagnostico else []),
         *_servicos(alerta, fatos),
         *_etapas(fatos),
         *_logs(fatos["logs"]),
@@ -103,7 +104,7 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
     return "\n".join(linhas)
 
 
-def _diagnostico(d, fatos, agora, detalhar):
+def _diagnostico(d, fatos, agora):
     if d["confianca"] in SEM_CAUSA:
         linhas = [f"*{SEM_CAUSA[d['confianca']]}* {_limpo(d['hipotese'])}"]
     else:
@@ -118,20 +119,26 @@ def _diagnostico(d, fatos, agora, detalhar):
             linhas.append(f"• *Depois, com calma:* {_limpo(d['correcao'])}")
     elif d["confirmar_antes"]:
         linhas.append(f"*O que conferir:* {_limpo(d['confirmar_antes'])}")
-    return [*linhas, *_prs(d["prs"], fatos, agora, detalhar), "", "*Fatos*"]
+    return [*linhas, *_prs(d["prs"], fatos, agora), "", "*Fatos*"]
 
 
-def _prs(pareceres, fatos, agora, detalhar):
-    if not pareceres:
-        return []
-    sobraram = fatos["prs"]["sobraram"]
-    if not detalhar and not sobraram and all(pr["parecer"] == "sem_relacao" and not pr["em_parte"] for pr in pareceres):
-        return [f"*PRs analisados pela IA:* {len(pareceres)}, nenhum com relação"]
-    return [
-        "*PRs analisados pela IA:*",
-        *(_parecer(pr, agora) for pr in pareceres),
-        *([f"• e mais {sobraram} da última hora, sem análise"] if sobraram else []),
-    ]
+def _prs(pareceres, fatos, agora):
+    suspeitos = [pr for pr in pareceres if pr["parecer"] in PARECER]
+    vistos = [pr for pr in pareceres if pr["parecer"] == "sem_relacao"]
+    # O que ninguém olhou não pode passar por "sem relação": sai com o link, para a pessoa abrir.
+    sem_analise = [_com_link(pr["nome"]) for pr in pareceres if pr not in suspeitos and pr not in vistos]
+    em_parte, sobraram = sum(pr["em_parte"] for pr in vistos), fatos["prs"]["sobraram"]
+    resto = []
+    if vistos:
+        quantos = f"{'mais ' if suspeitos else ''}{len(vistos)}{f' ({em_parte} só em parte)' if em_parte else ''}"
+        resto.append(f"a IA analisou {quantos} e não achou relação com o problema")
+    if sem_analise:
+        resto.append(f"sem análise: {', '.join(sem_analise)}")
+    if sobraram:
+        resto.append(f"mais {sobraram} da última hora, sem análise")
+    if not suspeitos:
+        return [f"*PRs:* {'; '.join(resto)}"] if resto else []
+    return ["*PRs que podem ter relação:*", *(_parecer(pr, agora) for pr in suspeitos), *([f"• {'; '.join(resto)}"] if resto else [])]
 
 
 def _parecer(pr, agora):
