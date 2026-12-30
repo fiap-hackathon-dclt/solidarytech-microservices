@@ -63,12 +63,16 @@ taxa de erro e volume vêm das métricas.
 - Etapa sem trace não é etapa parada. O último minuto pode ainda não ter chegado.
 
 OS PRS
-- Mudança é o que mais causa problema aqui. O código já abriu as principais: prs.abertos traz as da última hora e, com \
-no_ar, a versão que o serviço do alerta está rodando, mesmo que seja antiga. no_cluster é a hora em que uma \
+- Mudança é o que mais causa problema aqui. O código já abriu as principais: prs.abertos traz as da última hora e, \
+nas vagas que sobram, as dos últimos 7 dias, com as do serviço do alerta na frente. Com no_ar vem a versão que esse \
+serviço está rodando, mesmo que seja antiga. no_cluster é a hora em que uma \
 configuração do solidarytech-gitops chegou aos pods. Vazio não quer dizer que ela não chegou.
 - Leia as linhas de cada um e dê o parecer de todos, até num alarme falso. causa: as linhas explicam a falha que você \
 viu. sem_relacao: elas não tocam no que falhou. nao_sei: podem ter relação, e faltou ver algo.
-- Ser recente não basta para ser causa. sem_relacao é uma resposta boa.
+- Ser recente não basta para ser causa, e ser de dias atrás não inocenta: numa piora lenta, veja com \
+consultar_metricas, a única que passa de 1 dia, se a medida começou a mudar depois do quando dela. quando é a hora em \
+que ela entrou, e no código dos serviços, a da promoção. Um PR já revertido só explica falha que começou antes de o \
+revert chegar ao cluster. sem_relacao é uma resposta boa.
 - Com em_parte, faltou código: ver_mudanca mostra um arquivo só. Sem ver o resto, o parecer é nao_sei.
 
 O QUE MUDOU

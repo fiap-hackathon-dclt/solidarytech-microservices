@@ -38,15 +38,15 @@ A IA não acessa nada: ela pede, e o código decide se faz. São sete consultas,
 | Mudanças, na AWS | O código de uma mudança que está nos fatos | Só o que o CloudTrail guardou. O nome de uma pessoa vira `[usuário]`, e um IP público, `[ip]` |
 | Banco ou fila, na AWS | Um dos dois bancos ou das duas filas, e o período | Só esses quatro, até 1 dia. São medidas, nunca o conteúdo |
 
-O GitHub é lido sem senha, porque os repositórios são públicos. Nesse modo ele aceita 60 pedidos por hora: cada análise gasta de 4 a 8, e cada mudança que a IA abre, mais 2. Se acabarem na coleta dos fatos, a mensagem avisa.
+O GitHub é lido sem senha, porque os repositórios são públicos. Nesse modo ele aceita 60 pedidos por hora: cada análise gasta de 4 a 10, e cada mudança que a IA abre, mais 2. Se acabarem na coleta dos fatos, a mensagem avisa.
 
-Mudança é o que mais causa falha, e por isso **toda análise avalia os PRs recentes**. O código abre até 4 antes de chamar a IA, e ela dá um parecer de cada um: causa, sem relação ou não dá para dizer.
+Mudança é o que mais causa falha, e por isso **toda análise avalia os PRs recentes**. O código abre até 6 antes de chamar a IA, e ela dá um parecer de cada um: causa, sem relação ou não dá para dizer.
 
-- **Quais:** até 3 dos que entraram desde 1 h antes do alerta, com os do serviço do alerta primeiro. A mensagem diz quantos ficaram de fora
+- **Quais:** até 5. Primeiro, os que entraram desde 1 h antes do alerta. As vagas que sobram ficam com os dos últimos 7 dias, porque uma piora lenta pode vir de dias atrás; desses, os só de documentação e os do próprio `aiops-service` ficam de fora. Em cada grupo, os do serviço do alerta vêm na frente, do mais novo ao mais antigo. A mensagem diz quantos da última hora ficaram de fora
 - **A versão que esse serviço está rodando,** mesmo antiga: ligar uma opção hoje pode acordar um defeito de dias atrás. Se o alerta é do cluster inteiro, vale a do `donation-service`
 - **Código dos serviços:** só conta quando chega ao cluster, promovido no `solidarytech-gitops` ou de carona na promoção de um PR mais novo. As promoções do próprio `aiops-service` ficam de fora
 - **PR grande:** a IA recebe até 12.000 letras de cada um, com o código antes dos testes e da documentação. Se faltou código, ele sai como "visto em parte"
-- **As marcas:** "no ar" é a versão que está no cluster, e "no cluster às" é a hora em que a mudança chegou aos pods. Na lista de PRs, só a versão do serviço do alerta leva "no ar", sem hora. Na lista de mudanças, a versão promovida sai com a hora, ou só com "no ar" se outra mudança do `solidarytech-gitops` entrou no meio. Sem marca, o código não conseguiu afirmar, e isso não quer dizer que a mudança não chegou
+- **As marcas:** "entrou às" é a hora em que o PR entrou na `main` ou, no código dos serviços, a da promoção. "No ar" é a versão que está no cluster, e "no cluster às" é a hora em que a mudança chegou aos pods. Na lista de PRs, só a versão do serviço do alerta leva "no ar", sem hora. Na lista de mudanças, a versão promovida sai com a hora, ou só com "no ar" se outra mudança do `solidarytech-gitops` entrou no meio. Sem marca, o código não conseguiu afirmar, e isso não quer dizer que a mudança não chegou
 - **Se ela esquecer um,** o código cobra uma vez. O que ficar sem parecer sai como "não analisado"
 
 Da AWS, o código pergunta três coisas antes de chamar a IA ([ADR 0107](https://github.com/fiap-hackathon-dclt/.github/blob/main/docs/decisoes/0107-a-ia-le-a-aws-pela-role-do-pod.md)): o que mudou desde 1 h antes do alerta, o estado dos bancos e as medidas dos bancos e das filas. O CloudTrail pode levar cerca de 5 min para mostrar uma mudança.

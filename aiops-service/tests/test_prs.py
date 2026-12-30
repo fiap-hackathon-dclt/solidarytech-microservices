@@ -1,11 +1,14 @@
+from datetime import datetime
+
 import pytest
 
 import perguntas
 import prs
-from conftest import AGORA
+from conftest import AGORA, INICIO
 from fontes import FonteFora
 
 QUANDO = "2026-12-28T18:%02d:00Z"
+DESDE = datetime.fromisoformat(QUANDO % 0)
 CODIGO, GITOPS, IAC = "solidarytech-microservices", "solidarytech-gitops", "solidarytech-iac"
 
 
@@ -17,8 +20,8 @@ def promoveu(minuto, servico, versao):
     return mudou(minuto, "ddddddd", f"chore: promote {servico} to {versao}", GITOPS)
 
 
-def abrir(fontes, *mudancas, servico="donation-service", no_ar=""):
-    aberto = prs.abrir(fontes, list(mudancas), {servico: {"versao": no_ar}} if no_ar else {}, servico)
+def abrir(fontes, *mudancas, servico="donation-service", no_ar="", desde=DESDE):
+    aberto = prs.abrir(fontes, list(mudancas), {servico: {"versao": no_ar}} if no_ar else {}, servico, desde)
     return [(pr["repositorio"], pr["versao"], pr["no_ar"]) for pr in aberto["abertos"]], aberto["sobraram"]
 
 
@@ -29,12 +32,40 @@ def test_os_do_servico_do_alerta_vem_primeiro_e_depois_os_mais_novos(fontes):
         mudou(3, "3333333", "feat: mais memória para o donation (PR #9)", GITOPS),
         mudou(4, "4444444"),
         promoveu(5, "ngo-service", "5555555"),
+        mudou(6, "6666666"),
     ]
 
     escolhidos, sobraram = abrir(fontes, *mudancas)
 
-    assert escolhidos == [(GITOPS, "3333333", False), (CODIGO, "1111111", False), (CODIGO, "5555555", False)]
-    assert sobraram == 2
+    assert escolhidos[:3] == [(GITOPS, "3333333", False), (CODIGO, "1111111", False), (IAC, "6666666", False)]
+    assert [versao for _, versao, _ in escolhidos[3:]] == ["5555555", "4444444"] and sobraram == 1
+
+
+def test_a_ultima_hora_vem_antes_e_as_antigas_so_completam(fontes):
+    mudancas = [
+        mudou(1, "1111111"),
+        mudou(2, "2222222", "feat(donation): x", GITOPS),
+        mudou(3, "3333333", "feat(donation): y", GITOPS),
+        mudou(4, "4444444"),
+        mudou(5, "5555555", "feat(donation): z", GITOPS),
+        mudou(6, "6666666"),
+    ]
+
+    escolhidos, sobraram = abrir(fontes, *mudancas, desde=datetime.fromisoformat(QUANDO % 4))
+
+    # Uma do Terraform de agora não perde a vaga para uma de ontem no serviço do alerta.
+    assert [versao for _, versao, _ in escolhidos] == ["5555555", "6666666", "4444444", "3333333", "2222222"]
+    # A antiga que ficou de fora não é "da última hora".
+    assert sobraram == 0
+
+
+def test_codigo_antigo_promovido_agora_conta_como_de_agora(fontes):
+    antigos = [mudou(1, "1111111", "x", CODIGO), mudou(2, "2222222", "x", CODIGO), mudou(3, "3333333", "feat(donation): y", GITOPS)]
+
+    escolhidos, _ = abrir(fontes, *antigos, promoveu(9, "ngo-service", "2222222"), desde=datetime.fromisoformat(QUANDO % 5))
+
+    # A 1111111 foi de carona: chegou ao cluster junto com a promovida.
+    assert [versao for _, versao, _ in escolhidos] == ["2222222", "1111111", "3333333"]
 
 
 def test_versao_no_ar_entra_mesmo_antiga_e_alem_do_limite(fontes):
@@ -53,6 +84,49 @@ def test_versao_promovida_em_dois_servicos_abre_uma_vez(fontes):
     mudancas = [promoveu(1, "donation-service", "1111111"), promoveu(2, "ngo-service", "1111111")]
 
     assert abrir(fontes, *mudancas) == ([(CODIGO, "1111111", False)], 0)
+
+
+def test_carona_antiga_nao_tira_a_vaga_de_quem_entrou_agora(fontes):
+    antigas = [mudou(n, str(n) * 7, "x", CODIGO) for n in (1, 2, 3, 4, 5)]
+
+    escolhidos, sobraram = abrir(
+        fontes, *antigas, mudou(8, "8888888"), promoveu(9, "donation-service", "5555555"), desde=datetime.fromisoformat(QUANDO % 7)
+    )
+
+    assert [versao for _, versao, _ in escolhidos] == ["5555555", "8888888", "4444444", "3333333", "2222222"] and sobraram == 1
+
+
+def test_antiga_so_de_documentacao_ou_do_auxiliar_nao_ocupa_vaga(fontes):
+    titulos = ("docs: README", "docs(infra): README", "feat(aiops): x", "fix(aiops-service): x", "feat(infra): docs e aiops")
+    mudancas = [mudou(n, str(n) * 7, titulo) for n, titulo in enumerate(titulos, 1)]
+
+    assert [versao for _, versao, _ in abrir(fontes, *mudancas, desde=datetime.fromisoformat(QUANDO % 9))[0]] == ["5555555"]
+    # Na última hora, tudo entra: é onde a causa costuma estar.
+    assert len(abrir(fontes, *mudancas)[0]) == 5
+
+
+def test_versao_antiga_promovida_agora_so_no_auxiliar_continua_antiga(fontes):
+    mudancas = [promoveu(1, "donation-service", "1111111"), mudou(6, "6666666"), promoveu(8, "aiops-service", "1111111")]
+
+    assert [versao for _, versao, _ in abrir(fontes, *mudancas, desde=datetime.fromisoformat(QUANDO % 5))[0]] == ["6666666", "1111111"]
+
+
+def test_a_hora_do_codigo_e_a_da_promocao(fontes):
+    mudancas = [mudou(1, "1111111", "x", CODIGO), mudou(2, "2222222", "x", CODIGO), promoveu(9, "donation-service", "2222222")]
+
+    abertos = prs.abrir(fontes, mudancas, {"donation-service": {"versao": "cb0ab43"}}, "donation-service", DESDE)["abertos"]
+
+    # A que está no ar há mais de 7 dias não está na lista: vale a hora do merge.
+    assert [pr["quando"] for pr in abertos] == [QUANDO % 9, QUANDO % 9, INICIO.isoformat()]
+
+
+def test_pr_antigo_nao_ganha_a_hora_da_subida_do_ambiente(fontes):
+    fontes.abrir = lambda *_: {"quando": QUANDO % 10, "titulo": "x", "arquivos": [arquivo_do_pr(VALUES)]}
+    mudancas = [mudou(10, "1111111", repositorio=GITOPS)]
+
+    aberto = prs.abrir(fontes, mudancas, deploys_as(donation=27), "donation-service", datetime.fromisoformat(QUANDO % 20))["abertos"][0]
+
+    assert aberto["no_cluster"] == "" and aberto["quando"] == QUANDO % 10
 
 
 def test_codigo_sem_promocao_e_o_proprio_auxiliar_ficam_de_fora(fontes):
@@ -86,7 +160,7 @@ def test_no_corte_o_codigo_vem_antes_dos_testes_e_da_documentacao():
 def test_pr_enorme_e_cortado(fontes):
     fontes.abrir = lambda *_: {"quando": "agora", "titulo": "x", "arquivos": [{"nome": "a", "mais": 1, "menos": 0, "diff": "x" * 19000}]}
 
-    aberto = prs.abrir(fontes, [mudou(1, "1111111")], {}, "")["abertos"][0]
+    aberto = prs.abrir(fontes, [mudou(1, "1111111")], {}, "", DESDE)["abertos"][0]
 
     assert "[cortado: 12000 de" in aberto["linhas"] and len(aberto["linhas"]) < 12100 and aberto["em_parte"]
 
@@ -128,9 +202,9 @@ def test_pr_que_pegou_carona_na_promocao_entra(fontes):
 def test_a_carona_segue_a_prioridade_de_quem_a_levou(fontes):
     mudancas = [mudou(1, "1111111", "x", CODIGO), mudou(2, "2222222", "x", CODIGO), promoveu(3, "donation-service", "2222222")]
 
-    escolhidos, sobraram = abrir(fontes, *mudancas, mudou(4, "4444444"), mudou(5, "5555555"))
+    escolhidos, sobraram = abrir(fontes, *mudancas, *(mudou(n, str(n) * 7) for n in (4, 5, 6, 7)))
 
-    assert [versao for _, versao, _ in escolhidos] == ["2222222", "1111111", "5555555"] and sobraram == 1
+    assert [versao for _, versao, _ in escolhidos] == ["2222222", "1111111", "7777777", "6666666", "5555555"] and sobraram == 1
 
 
 def test_versao_promovida_no_auxiliar_e_nas_doacoes_entra(fontes):
@@ -153,7 +227,7 @@ def test_visto_em_parte_so_quando_falta_codigo(fontes, arquivos, em_parte):
     lidos = [{"nome": nome, "mais": 1, "menos": 0, "diff": f"+{nome}".ljust(letras, "x")[:letras]} for nome, letras in arquivos.items()]
     fontes.abrir = lambda *_: {"quando": "agora", "titulo": "x", "arquivos": lidos}
 
-    aberto = prs.abrir(fontes, [mudou(1, "1111111")], {}, "")["abertos"][0]
+    aberto = prs.abrir(fontes, [mudou(1, "1111111")], {}, "", DESDE)["abertos"][0]
 
     assert aberto["em_parte"] is em_parte and (em_parte or "main.go" not in arquivos or "+main.go" in aberto["linhas"])
 
@@ -161,11 +235,11 @@ def test_visto_em_parte_so_quando_falta_codigo(fontes, arquivos, em_parte):
 def test_arquivo_so_renomeado_nao_conta_como_codigo_que_faltou(fontes):
     fontes.abrir = lambda *_: {"quando": "agora", "titulo": "x", "arquivos": [{"nome": "main.go", "mais": 0, "menos": 0, "diff": ""}]}
 
-    assert prs.abrir(fontes, [mudou(1, "1111111")], {}, "")["abertos"][0]["em_parte"] is False
+    assert prs.abrir(fontes, [mudou(1, "1111111")], {}, "", DESDE)["abertos"][0]["em_parte"] is False
 
 
 def test_alerta_do_cluster_abre_a_versao_do_caminho_critico(fontes):
-    aberto = prs.abrir(fontes, [], {"donation-service": {"versao": "cb0ab43"}, "ngo-service": {"versao": "1111111"}}, "cluster")
+    aberto = prs.abrir(fontes, [], {"donation-service": {"versao": "cb0ab43"}, "ngo-service": {"versao": "1111111"}}, "cluster", DESDE)
 
     assert [(pr["versao"], pr["no_ar"]) for pr in aberto["abertos"]] == [("cb0ab43", True)]
 
@@ -210,7 +284,7 @@ def test_configuracao_chega_com_o_deploy_depois_do_merge(fontes, arquivo, reposi
     }
     deployments = {s: {"versao": "cb0ab43", "deploy": m and {"quando": QUANDO % m, "versao": "cb0ab43"}} for s, m in deploys.items()}
 
-    aberto = prs.abrir(fontes, [mudou(10, "1111111", repositorio=repositorio)], deployments, "")["abertos"][0]
+    aberto = prs.abrir(fontes, [mudou(10, "1111111", repositorio=repositorio)], deployments, "", DESDE)["abertos"][0]
 
     assert aberto["no_cluster"] == (QUANDO % chegou if chegou else "")
 
@@ -221,7 +295,7 @@ def test_pr_que_nao_abriu_fica_sem_a_hora_do_cluster(fontes):
 
     fontes.abrir = recusar
 
-    assert prs.abrir(fontes, [mudou(10, "1111111", repositorio=GITOPS)], deploys_as(donation=27), "")["abertos"][0]["no_cluster"] == ""
+    assert prs.abrir(fontes, [mudou(10, "1111111", repositorio=GITOPS)], deploys_as(donation=27), "", DESDE)["abertos"][0]["no_cluster"] == ""
 
 
 @pytest.mark.parametrize(
@@ -239,7 +313,7 @@ def test_com_outra_mudanca_antes_do_deploy_a_hora_pode_ser_dela(fontes, outra, c
     fontes.abrir = lambda *_: {"quando": QUANDO % 10, "titulo": "x", "arquivos": [arquivo_do_pr(VALUES)]}
     mudancas = [mudou(10, "1111111", repositorio=GITOPS), outra]
 
-    abertos = prs.abrir(fontes, mudancas, deploys_as(donation=27), "donation-service")["abertos"]
+    abertos = prs.abrir(fontes, mudancas, deploys_as(donation=27), "donation-service", DESDE)["abertos"]
 
     assert next(pr for pr in abertos if pr["versao"] == "1111111")["no_cluster"] == chegou
 
@@ -249,6 +323,6 @@ def test_num_pr_de_varios_servicos_vale_a_hora_do_servico_do_alerta(fontes):
     fontes.abrir = lambda *_: {"quando": QUANDO % 10, "titulo": "x", "arquivos": arquivos}
     mudancas = [mudou(10, "1111111", repositorio=GITOPS)]
 
-    aberto = prs.abrir(fontes, mudancas, deploys_as(ngo=12, donation=15), "donation-service")["abertos"][0]
+    aberto = prs.abrir(fontes, mudancas, deploys_as(ngo=12, donation=15), "donation-service", DESDE)["abertos"][0]
 
     assert aberto["no_cluster"] == QUANDO % 15
