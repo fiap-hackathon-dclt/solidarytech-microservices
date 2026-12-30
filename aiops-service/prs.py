@@ -84,11 +84,11 @@ def _no_cluster(pr, mudanca, deployments, mudancas, servico):
     if any(nome.startswith(DE_TODOS) for nome in nomes):
         servicos |= deployments.keys()
     # O Argo CD atualiza cada serviço na sua vez: a hora que interessa é a do serviço do alerta.
-    horas = [_deploy_dela(s, mudanca["quando"], deployments, mudancas) for s in servicos & {servico} or servicos]
+    horas = [hora_do_deploy(s, mudanca["quando"], deployments, mudancas) for s in servicos & {servico} or servicos]
     return min(filter(None, horas), default="")
 
 
-def _deploy_dela(servico, merge, deployments, mudancas):
+def hora_do_deploy(servico, merge, deployments, mudancas):
     quando = ((deployments.get(servico) or {}).get("deploy") or {}).get("quando", "")
     # O cluster só guarda a hora do último deploy: com outra mudança no meio, ela pode ser da outra.
     no_meio = [m["titulo"] for m in mudancas if m["repositorio"] == CONFIG_NO_GIT and merge < m["quando"] <= quando]

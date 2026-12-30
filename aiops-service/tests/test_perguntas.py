@@ -102,8 +102,9 @@ def test_erros_repetidos_viram_uma_linha_com_a_contagem(alerta, fontes):
     assert [(g["servico"], g["vezes"]) for g in logs["grupos"]] == [("donation-service", 41), ("ngo-service", 1)]
 
 
-def test_so_o_deploy_da_ultima_hora_aparece(alerta, fontes):
-    fontes.objetos["deployments"] = [deployment(mudou=20), deployment("ngo-service", mudou=90)]
+def test_o_deploy_aparece_desde_1_h_antes_do_alerta(alerta, fontes):
+    # O alerta tem 15 minutos: a janela é a mesma das mudanças, e não a última hora.
+    fontes.objetos["deployments"] = [deployment(mudou=70), deployment("ngo-service", mudou=90)]
 
     deployments = fazer(alerta, fontes)["deployments"]
 

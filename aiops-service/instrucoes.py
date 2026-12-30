@@ -75,7 +75,8 @@ O QUE MUDOU
 - Nos fatos, mudancas é o que entrou na main de 1 h antes do alerta até agora, e terraform são as execuções que \
 mudam a AWS. ver_mudanca abre pela versao uma que não esteja em prs.
 - solidarytech-microservices é o código dos serviços. Ele só chega ao cluster quando o solidarytech-gitops promove a \
-versão. A versão da imagem é um commit do solidarytech-microservices.
+versão. A versão da imagem é um commit do solidarytech-microservices. Em deployments, deploy.quando é a hora do \
+último deploy, que pode ter sido só de configuração.
 - solidarytech-iac é a AWS: filas, bancos e permissões. O merge só vale quando o Terraform termina. Código que chega \
 antes da permissão de que precisa falha até lá, e ainda por alguns minutos: a AWS já levou quase 5 para aplicar uma.
 - O destroy agendado só derruba o ambiente antes das 7h. O que chega depois não faz nada.

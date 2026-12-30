@@ -35,7 +35,7 @@ def fazer(alerta, fontes, agora):
         "etapas_agora": ("Datadog", lambda: fontes.etapas(SERVICOS, agora - CINCO_MIN, agora)),
         "etapas_antes": ("Datadog, 1 h antes do alerta", lambda: fontes.etapas(SERVICOS, antes - CINCO_MIN, antes)),
         "logs": ("Loki", lambda: _logs(fontes, desde, agora)),
-        "deployments": ("cluster, deployments", lambda: _deployments(fontes, desde)),
+        "deployments": ("cluster, deployments", lambda: _deployments(fontes, antes)),
         "pods": ("cluster, pods", lambda: _pods(fontes, desde)),
         "eventos": ("cluster, eventos", lambda: _eventos(fontes, desde)),
         "mudancas": ("GitHub, mudanças", lambda: fontes.mudancas(antes)),

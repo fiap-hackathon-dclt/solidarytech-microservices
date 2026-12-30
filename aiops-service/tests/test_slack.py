@@ -379,9 +379,31 @@ def test_promocao_so_diz_que_chegou_quando_o_cluster_confirma(alerta, fontes):
     fatos["deployments"] = {"volunteer-service": pods(versao="30d4642")}
 
     assert mudancas(slack.montar(alerta, fatos, AGORA))[1:] == [
-        f"• {_as(25)}, volunteer-service, versão 30d4642 promovida, no cluster às {_as(18)}",
+        f"• {_as(25)}, volunteer-service, versão 30d4642 promovida, no ar",
         f"• {_as(20)}, volunteer-service, versão aaaaaaa promovida",
     ]
+
+
+CONFIG = "feat: muda a configuração (PR #29)"
+
+
+@pytest.mark.parametrize(
+    ("entrou", "marca"),
+    [
+        (promoveu(20, "ngo-service"), f"no cluster às {_as(18)}"),
+        (mudou(20, CONFIG), f"no cluster às {_as(18)}"),
+        (mudou(30, CONFIG, "solidarytech-gitops"), f"no cluster às {_as(18)}"),
+        (mudou(10, CONFIG, "solidarytech-gitops"), f"no cluster às {_as(18)}"),
+        (mudou(20, CONFIG, "solidarytech-gitops"), "no ar"),
+    ],
+    ids=["promocao-de-outro", "outro-repositorio", "antes-da-promocao", "depois-do-deploy", "no-meio"],
+)
+def test_a_hora_da_versao_some_quando_outra_mudanca_entra_no_meio(alerta, fontes, entrou, marca):
+    fontes.entraram = [promoveu(25), entrou]
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["deployments"] = {"volunteer-service": pods(versao="30d4642")}
+
+    assert f"• {_as(25)}, volunteer-service, versão 30d4642 promovida, {marca}" in mudancas(slack.montar(alerta, fatos, AGORA))
 
 
 def test_deploys_sem_promocao_cabem_numa_linha(alerta, fontes):

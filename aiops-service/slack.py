@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 from aws import DO_CLUSTER, DO_TERRAFORM, RECURSOS, de_automacao
 from memoria import BRASILIA
 from prazo import com_prazo
-from prs import PROMOCAO
+from prs import PROMOCAO, hora_do_deploy
 
 log = logging.getLogger(__name__)
 
@@ -365,9 +365,9 @@ def _mudancas(fatos, agora, detalhar):
 
 def _chegaram(fatos, agora):
     """O que chegou ao cluster, e a automação da AWS. Um merge no código só conta quando a versão é promovida."""
-    mudancas = fatos["mudancas"] or []
+    mudancas, deployments = fatos["mudancas"] or [], fatos["deployments"] or {}
     titulos = {m["versao"]: m["titulo"] for m in mudancas if m["repositorio"] == "solidarytech-microservices"}
-    no_ar = {nome: d["deploy"] for nome, d in (fatos["deployments"] or {}).items() if d["deploy"]}
+    no_ar = {nome: d["deploy"] for nome, d in deployments.items() if d["deploy"]}
     linhas, promovidas = [], set()
     for m in mudancas:
         if promocao := PROMOCAO.match(m["titulo"]):
@@ -376,7 +376,9 @@ def _chegaram(fatos, agora):
             # O próprio auxiliar não mexe nas doações.
             if servico != "aiops-service":
                 titulo = f": {_limpo(titulos[versao])}" if versao in titulos else ""
-                chegou = _chegou(no_ar.get(servico), versao, agora)
+                # A promoção só muda o gitops: quem diz que a versão está no ar é o cluster.
+                esta_no_ar = no_ar.get(servico, {}).get("versao") == versao
+                chegou = _chegou(hora_do_deploy(servico, m["quando"], deployments, mudancas), agora) if esta_no_ar else ""
                 linhas.append((m["quando"], f"{servico}, versão {versao} promovida{chegou}{titulo}"))
         elif m["repositorio"] != "solidarytech-microservices":
             linhas.append((m["quando"], f"{m['repositorio']}: {_limpo(m['titulo'])}"))
@@ -398,11 +400,9 @@ def _chegaram(fatos, agora):
     return linhas
 
 
-def _chegou(deploy, versao, agora):
-    # A promoção só muda o gitops: quem diz que a versão está no ar é o cluster.
-    if not deploy or deploy["versao"] != versao:
-        return ""
-    return f", no cluster às {_desde(datetime.fromisoformat(deploy['quando']), agora)}"
+def _chegou(quando, agora):
+    # Com outra mudança no meio, a versão está no ar com certeza, mas a hora do último deploy pode ser da outra.
+    return f", no cluster às {_desde(datetime.fromisoformat(quando), agora)}" if quando else ", no ar"
 
 
 def _na_aws(fatos, agora):
