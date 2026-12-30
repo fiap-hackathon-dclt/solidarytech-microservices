@@ -114,6 +114,20 @@ def test_o_deploy_aparece_desde_1_h_antes_do_alerta(alerta, fontes):
     assert fontes.abertos == [("solidarytech-microservices", "cb0ab43")]
 
 
+def test_a_lista_fica_na_ultima_hora_e_os_prs_olham_a_semana(alerta, fontes):
+    def entrou(minutos, versao, titulo="feat: x"):
+        return {"repositorio": "solidarytech-gitops", "versao": versao, "quando": ha(minutos), "titulo": titulo}
+
+    fontes.entraram = [entrou(5000, "1111111"), entrou(76, "2222222", "feat(donation): y"), entrou(74, "3333333")]
+
+    fatos = fazer(alerta, fontes)
+
+    # O alerta tem 15 minutos: a lista começa 75 minutos atrás.
+    assert [m["versao"] for m in fatos["mudancas"]] == ["3333333"]
+    assert [versao for _, versao in fontes.abertos] == ["3333333", "2222222", "1111111"]
+    assert [pr["quando"] for pr in fatos["prs"]["abertos"]] == [ha(74), ha(76), ha(5000)]
+
+
 def test_deployment_sem_nenhum_pod_pronto(alerta, fontes):
     item = deployment()
     del item["status"]["readyReplicas"]

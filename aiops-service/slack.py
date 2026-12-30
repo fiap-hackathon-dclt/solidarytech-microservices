@@ -135,9 +135,11 @@ def _prs(pareceres, fatos, agora, detalhar):
 
 
 def _parecer(pr, agora):
-    marcas = ", no ar" if pr["no_ar"] else ""
+    marcas = f", entrou às {_desde(datetime.fromisoformat(pr['quando']), agora)}" if pr["quando"] else ""
     if pr["no_cluster"]:
-        marcas = f", no cluster às {_desde(datetime.fromisoformat(pr['no_cluster']), agora)}"
+        marcas += f", no cluster às {_desde(datetime.fromisoformat(pr['no_cluster']), agora)}"
+    elif pr["no_ar"]:
+        marcas += ", no ar"
     marcas += ", visto em parte" if pr["em_parte"] else ""
     motivo = f". {_limpo(pr['motivo'])}" if pr["motivo"] else ""
     return f"• {_com_link(pr['nome'])}{marcas}: {PARECER[pr['parecer']]}{motivo}"

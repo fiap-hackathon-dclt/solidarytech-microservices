@@ -171,7 +171,7 @@ class FontesFalsas:
         return self._responder("datadog", self.achados)
 
     def mudancas(self, desde):
-        assert desde == INICIO - timedelta(hours=1)
+        assert desde == INICIO - timedelta(days=7)
         return self._responder("github", self.entraram)
 
     def terraform(self, desde):

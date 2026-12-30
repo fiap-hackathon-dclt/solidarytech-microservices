@@ -13,6 +13,7 @@ log = logging.getLogger(__name__)
 SERVICOS = ("donation-service", "ngo-service", "volunteer-service", "analytics-service")
 UMA_HORA = timedelta(hours=1)
 CINCO_MIN = timedelta(minutes=5)
+SETE_DIAS = timedelta(days=7)
 
 METRICA = "http_server_request_duration_seconds"
 DOS_SERVICOS = 'exported_job=~"solidarytech/.*"'
@@ -38,9 +39,9 @@ def fazer(alerta, fontes, agora):
         "deployments": ("cluster, deployments", lambda: _deployments(fontes, antes)),
         "pods": ("cluster, pods", lambda: _pods(fontes, desde)),
         "eventos": ("cluster, eventos", lambda: _eventos(fontes, desde)),
-        "mudancas": ("GitHub, mudanças", lambda: fontes.mudancas(antes)),
+        "mudancas": ("GitHub, mudanças", lambda: _mudancas(fontes, fatos, alerta.inicio)),
         "terraform": ("GitHub, Terraform", lambda: fontes.terraform(antes)),
-        "prs": ("GitHub, PRs", lambda: _prs(fontes, fatos, alerta.servico)),
+        "prs": ("GitHub, PRs", lambda: _prs(fontes, fatos, alerta.servico, antes)),
         "mudancas_aws": ("AWS, mudanças", lambda: _mudancas_aws(fontes, antes)),
         "bancos": ("AWS, estado dos bancos", lambda: _bancos(fontes)),
         "medidas_aws": ("AWS, bancos e filas", lambda: _medidas_aws(fontes, antes, alerta.inicio, agora)),
@@ -136,9 +137,15 @@ def _deployments(fontes, desde):
     return resposta
 
 
-def _prs(fontes, fatos, servico):
+def _mudancas(fontes, fatos, inicio):
+    # Uma piora lenta pode vir de dias atrás. A semana só serve para escolher os PRs: a lista da mensagem segue curta.
+    fatos["da_semana"] = fontes.mudancas(inicio - SETE_DIAS)
+    return [m for m in fatos["da_semana"] if _hora(m["quando"]) >= inicio - UMA_HORA]
+
+
+def _prs(fontes, fatos, servico, desde):
     # Sem a lista, ainda dá para abrir a versão que está no cluster.
-    return prs.abrir(fontes, fatos["mudancas"] or [], fatos["deployments"] or {}, servico)
+    return prs.abrir(fontes, fatos.get("da_semana", []), fatos["deployments"] or {}, servico, desde)
 
 
 def _pods(fontes, desde):

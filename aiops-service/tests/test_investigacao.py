@@ -4,7 +4,15 @@ import pytest
 
 import investigacao
 import perguntas
-from conftest import AGORA, DIAGNOSTICO, ModeloFalso, entregar, mudanca_aws, pedir
+from conftest import (
+    AGORA,
+    DIAGNOSTICO,
+    INICIO,
+    ModeloFalso,
+    entregar,
+    mudanca_aws,
+    pedir,
+)
 from consultas import FERRAMENTAS, Consultas
 from fontes import TEMPO_LIMITE, FonteFora
 from instrucoes import INSTRUCOES
@@ -348,7 +356,7 @@ def test_parecer_fora_da_lista_vira_nao_analisado(rodar, fontes):
 
 
 def test_pode_citar_pr_da_lista_e_o_que_esta_no_ar(rodar, fontes, monkeypatch):
-    fontes.entraram = [{**GITOPS, "versao": f"{n}" * 7, "titulo": f"fix: x (PR #{n})"} for n in range(2, 7)]
+    fontes.entraram = [{**GITOPS, "quando": INICIO.isoformat(), "versao": f"{n}" * 7, "titulo": f"fix: x (PR #{n})"} for n in range(2, 9)]
     monkeypatch.setattr(fontes, "abrir", lambda _, versao: {"quando": "", "titulo": f"feat: y (PR #9{versao[0]})", "arquivos": []})
 
     feita = rodar(ModeloFalso(entregar(recomendacao="Esperar o PR #2 chegar.", correcao="Corrigir o limite do PR #96.")))

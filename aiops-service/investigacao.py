@@ -188,6 +188,7 @@ def _pareceres(diagnostico, fatos):
             {
                 "versao": pr["versao"],
                 "nome": nome(pr),
+                "quando": pr["quando"],
                 "no_ar": pr["no_ar"],
                 "no_cluster": pr["no_cluster"],
                 "em_parte": pr["em_parte"],

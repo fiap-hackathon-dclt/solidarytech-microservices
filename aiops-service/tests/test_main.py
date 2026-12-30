@@ -417,4 +417,5 @@ def test_a_hora_da_configuracao_vai_do_cluster_ate_o_slack(fila, memoria, fontes
 
     processar(fila, memoria, fontes, slack, ModeloFalso(entregar(prs=vistos)))
 
-    assert "PR #1 do solidarytech-gitops>, no cluster às " in slack.call_args.args[0]
+    linha = slack.call_args.args[0].partition("PR #1 do solidarytech-gitops>")[2].partition("\n")[0]
+    assert linha.startswith(", entrou às ") and ", no cluster às " in linha

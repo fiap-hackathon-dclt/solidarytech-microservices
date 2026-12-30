@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 
 from fontes import FonteFora
 
@@ -12,16 +13,18 @@ DE_TODOS = "charts/base/"
 DEPENDENCIA = re.compile(r"(?:^|/)(?:go\.mod|requirements\.txt|docker-compose\.yml)$")
 TESTE = re.compile(r"(?:^|[/_])(?:conf)?tests?[/_.]")
 SEM_CODIGO = re.compile(r"\.md$|(?:^|/)go\.sum$|\.lock\.hcl$")
-MAX_PRS = 3
+# De dias atrás, o que é só documentação ou só do próprio auxiliar não ocupa vaga.
+SEM_EFEITO = re.compile(r"^docs\b|^\w+\(aiops")
+MAX_PRS = 5
 MAX_LETRAS = 4000
 # Com 4.000, 4 em cada 10 PRs perdiam parte do código.
 MAX_LETRAS_DO_PR = 12000
 NENHUM = {"abertos": [], "sobraram": 0}
 
 
-def abrir(fontes, mudancas, deployments, servico):
+def abrir(fontes, mudancas, deployments, servico, desde):
     """Abre as mudanças que a IA é obrigada a avaliar. Escolher é do código: por conta própria, ela às vezes não abria nenhuma."""
-    escolhidos, sobraram = _escolher(mudancas, deployments, servico)
+    escolhidos, sobraram = _escolher(mudancas, deployments, servico, desde)
     abertos, falha = [], ""
     for pr in escolhidos:
         mudanca = {}
@@ -33,12 +36,13 @@ def abrir(fontes, mudancas, deployments, servico):
                 falha = str(erro)
         linhas = cortar(em_texto(mudanca), MAX_LETRAS_DO_PR) if mudanca else ""
         lido = {"titulo": mudanca.get("titulo", pr["titulo"]), "em_parte": bool(mudanca) and _faltou_codigo(mudanca)}
-        lido["no_cluster"] = _no_cluster(pr, mudanca, deployments, mudancas, servico)
+        lido["quando"] = pr["quando"] or mudanca.get("quando", "")
+        lido["no_cluster"] = _no_cluster(pr, mudanca, deployments, mudancas, servico, desde)
         abertos.append({**pr, **lido, "linhas": linhas, "falha": falha})
     return {"abertos": abertos, "sobraram": sobraram}
 
 
-def _escolher(mudancas, deployments, servico):
+def _escolher(mudancas, deployments, servico, desde):
     promocoes = [PROMOCAO.match(m["titulo"]) for m in mudancas]
     # O próprio auxiliar não mexe nas doações.
     donos = {}
@@ -46,38 +50,53 @@ def _escolher(mudancas, deployments, servico):
         donos[versao] = donos.get(versao, "") + dono
     do_auxiliar = {p[2] for p in promocoes if p} - donos.keys()
 
-    do_alerta, outros, carona = {}, {}, None
+    do_alerta, outros, chegou, de_carona, carona = {}, {}, {}, set(), None
     for m, promocao in zip(reversed(mudancas), reversed(promocoes), strict=True):
-        repositorio, versao = m["repositorio"], m["versao"]
+        repositorio, versao, quando = m["repositorio"], m["versao"], m["quando"]
         if promocao:
             repositorio, versao = SERVICOS_NO_GIT, promocao[2]
-        if versao in do_auxiliar:
+        if versao in do_auxiliar or (promocao and promocao[1] == "aiops-service"):
             continue
         lista = do_alerta if servico.removesuffix("-service") in donos.get(versao, m["titulo"]) else outros
         if repositorio == SERVICOS_NO_GIT and versao not in donos:
             # Um merge no código só chega ao cluster promovido, ou de carona na promoção de um mais novo.
             if carona is None:
                 continue
-            lista = carona
+            lista, quando = carona
+            if _antes(m["quando"], desde):
+                de_carona.add(versao)
         elif not promocao and versao in donos:
-            carona = lista
+            carona = lista, chegou.get(versao, quando)
         lista[versao] = repositorio
+        # A promoção vem antes do merge nesta volta, e é ela que leva o código ao cluster.
+        chegou.setdefault(versao, quando)
     achados = {**outros, **do_alerta}
-    ordem = [*do_alerta, *(versao for versao in outros if versao not in do_alerta)][:MAX_PRS]
+    titulos = {m["versao"]: m["titulo"] for m in mudancas}
+    antigas = {versao for versao in achados if _antes(chegou[versao], desde)}
+    # As da última hora na frente, qualquer que seja o serviço: sorted() não mexe na ordem dentro de cada grupo.
+    ordem = [*do_alerta, *(versao for versao in outros if versao not in do_alerta)]
+    ordem = [versao for versao in ordem if versao not in antigas or not SEM_EFEITO.search(titulos.get(versao, ""))]
+    # Um código de dias atrás que pegou carona agora não tira a vaga de quem entrou agora.
+    ordem = sorted(ordem, key=lambda versao: (versao in antigas, versao in de_carona))[:MAX_PRS]
     # Mesmo antiga: ligar uma opção hoje pode acordar um defeito que entrou dias antes.
     no_ar = (deployments.get(servico) or deployments.get(CAMINHO_CRITICO) or {}).get("versao")
     if no_ar and no_ar not in ordem:
         ordem.append(no_ar)
-    titulos = {m["versao"]: m["titulo"] for m in mudancas}
     escolhidos = [
-        {"repositorio": achados.get(v, SERVICOS_NO_GIT), "versao": v, "titulo": titulos.get(v, ""), "no_ar": v == no_ar} for v in ordem
+        {"repositorio": achados.get(v, SERVICOS_NO_GIT), "versao": v, "titulo": titulos.get(v, ""), "quando": chegou.get(v, ""), "no_ar": v == no_ar}
+        for v in ordem
     ]
-    return escolhidos, len(achados.keys() - set(ordem))
+    return escolhidos, len(achados.keys() - antigas - set(ordem))
 
 
-def _no_cluster(pr, mudanca, deployments, mudancas, servico):
+def _antes(quando, desde):
+    return datetime.fromisoformat(quando) < desde
+
+
+def _no_cluster(pr, mudanca, deployments, mudancas, servico, desde):
     """A hora em que a configuração chegou. Ela não muda a imagem: o sinal é um deploy do serviço depois do merge."""
-    if pr["repositorio"] != CONFIG_NO_GIT or not mudanca:
+    # O ambiente renasce toda manhã: num PR antigo, o deploy de hoje é a subida, e não a chegada dele.
+    if pr["repositorio"] != CONFIG_NO_GIT or not mudanca or _antes(pr["quando"], desde):
         return ""
     nomes = [arquivo["nome"] for arquivo in mudanca["arquivos"]]
     servicos = {achado[1] for nome in nomes if (achado := DO_SERVICO.match(nome))}
