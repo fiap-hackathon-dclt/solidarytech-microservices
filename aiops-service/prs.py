@@ -3,9 +3,12 @@ import re
 from fontes import FonteFora
 
 SERVICOS_NO_GIT = "solidarytech-microservices"
+CONFIG_NO_GIT = "solidarytech-gitops"
 CAMINHO_CRITICO = "donation-service"
 PROMOCAO = re.compile(r"chore: promote (\S+) to ([0-9a-f]{7})")
 NUMERO = re.compile(r"\(PR #(\d+)\)")
+DO_SERVICO = re.compile(r"apps/([^/]+)/")
+DE_TODOS = "charts/base/"
 DEPENDENCIA = re.compile(r"(?:^|/)(?:go\.mod|requirements\.txt|docker-compose\.yml)$")
 TESTE = re.compile(r"(?:^|[/_])(?:conf)?tests?[/_.]")
 SEM_CODIGO = re.compile(r"\.md$|(?:^|/)go\.sum$|\.lock\.hcl$")
@@ -30,6 +33,7 @@ def abrir(fontes, mudancas, deployments, servico):
                 falha = str(erro)
         linhas = cortar(em_texto(mudanca), MAX_LETRAS_DO_PR) if mudanca else ""
         lido = {"titulo": mudanca.get("titulo", pr["titulo"]), "em_parte": bool(mudanca) and _faltou_codigo(mudanca)}
+        lido["no_cluster"] = _no_cluster(pr, mudanca, deployments, mudancas, servico)
         abertos.append({**pr, **lido, "linhas": linhas, "falha": falha})
     return {"abertos": abertos, "sobraram": sobraram}
 
@@ -69,6 +73,27 @@ def _escolher(mudancas, deployments, servico):
         {"repositorio": achados.get(v, SERVICOS_NO_GIT), "versao": v, "titulo": titulos.get(v, ""), "no_ar": v == no_ar} for v in ordem
     ]
     return escolhidos, len(achados.keys() - set(ordem))
+
+
+def _no_cluster(pr, mudanca, deployments, mudancas, servico):
+    """A hora em que a configuração chegou. Ela não muda a imagem: o sinal é um deploy do serviço depois do merge."""
+    if pr["repositorio"] != CONFIG_NO_GIT or not mudanca:
+        return ""
+    nomes = [arquivo["nome"] for arquivo in mudanca["arquivos"]]
+    servicos = {achado[1] for nome in nomes if (achado := DO_SERVICO.match(nome))}
+    if any(nome.startswith(DE_TODOS) for nome in nomes):
+        servicos |= deployments.keys()
+    # O Argo CD atualiza cada serviço na sua vez: a hora que interessa é a do serviço do alerta.
+    horas = [_deploy_dela(s, mudanca["quando"], deployments, mudancas) for s in servicos & {servico} or servicos]
+    return min(filter(None, horas), default="")
+
+
+def _deploy_dela(servico, merge, deployments, mudancas):
+    quando = ((deployments.get(servico) or {}).get("deploy") or {}).get("quando", "")
+    # O cluster só guarda a hora do último deploy: com outra mudança no meio, ela pode ser da outra.
+    no_meio = [m["titulo"] for m in mudancas if m["repositorio"] == CONFIG_NO_GIT and merge < m["quando"] <= quando]
+    de_outra = any(not (promocao := PROMOCAO.match(titulo)) or promocao[1] == servico for titulo in no_meio)
+    return "" if quando < merge or de_outra else quando
 
 
 def em_texto(mudanca, arquivo=""):

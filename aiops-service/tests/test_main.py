@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock
 
@@ -7,7 +8,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 
 import fontes as modulo_fontes
 import main as modulo
-from conftest import SEM_IA, ModeloFalso, entregar, mensagem, pedir
+from conftest import AGORA, SEM_IA, ModeloFalso, entregar, mensagem, pedir
 from fontes import TEMPO_LIMITE, FonteFora, Fontes
 from main import OBRIGATORIAS, _modelo, _numero, main, processar
 from memoria import HORA, Memoria
@@ -397,3 +398,23 @@ def test_aws_fora_nao_segura_o_slack(fila, memoria, fontes, slack, motivo):
     texto = slack.call_args.args[0]
     assert all(f"AWS, {nome}: " in texto for nome in ("mudanças", "estado dos bancos", "bancos e filas"))
     fila.apagar.assert_called_once()
+
+
+def test_a_hora_da_configuracao_vai_do_cluster_ate_o_slack(fila, memoria, fontes, slack):
+    merge, deploy = (f"{AGORA - timedelta(minutes=m):%Y-%m-%dT%H:%M:%SZ}" for m in (14, 10))
+    mudanca = {"versao": "aaaaaaa", "quando": merge, "titulo": "feat: x (PR #1)"}
+    arquivo = {"nome": "apps/donation-service/values-prod.yaml", "mais": 1, "menos": 0, "diff": "+x"}
+    fontes.entraram = [{"repositorio": "solidarytech-gitops", **mudanca}]
+    fontes.abrir = lambda *_: {**mudanca, "arquivos": [arquivo]}
+    fontes.objetos["deployments"] = [
+        {
+            "metadata": {"name": "donation-service"},
+            "spec": {"replicas": 2, "template": {"spec": {"containers": [{"image": "donation-service:cb0ab43"}]}}},
+            "status": {"readyReplicas": 2, "conditions": [{"type": "Progressing", "status": "True", "lastUpdateTime": deploy}]},
+        }
+    ]
+    vistos = [{"versao": versao, "parecer": "causa", "motivo": "x"} for versao in ("aaaaaaa", "cb0ab43")]
+
+    processar(fila, memoria, fontes, slack, ModeloFalso(entregar(prs=vistos)))
+
+    assert "PR #1 do solidarytech-gitops>, no cluster às " in slack.call_args.args[0]

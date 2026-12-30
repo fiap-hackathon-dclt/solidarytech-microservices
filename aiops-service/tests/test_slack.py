@@ -668,8 +668,9 @@ IAC, NGO = "PR #49 do solidarytech-iac", "commit c526a70 do solidarytech-microse
 LINK = "https://github.com/fiap-hackathon-dclt/solidarytech-iac/pull/49"
 
 
-def parecer(nome=IAC, qual="sem_relacao", motivo="só muda a role <!channel>", no_ar=False, em_parte=False):
-    return {"versao": "0a33cf8", "nome": nome, "no_ar": no_ar, "em_parte": em_parte, "parecer": qual, "motivo": motivo}
+def parecer(nome=IAC, qual="sem_relacao", motivo="só muda a role <!channel>", no_ar=False, em_parte=False, no_cluster=""):
+    marcas = {"no_ar": no_ar, "no_cluster": no_cluster, "em_parte": em_parte}
+    return {"versao": "0a33cf8", "nome": nome, **marcas, "parecer": qual, "motivo": motivo}
 
 
 def dos_prs(texto):
@@ -703,6 +704,15 @@ def test_no_alarme_falso_os_prs_so_resumem_quando_todos_foram_vistos(alerta, fon
     linhas = dos_prs(calmo(alerta, fatos, prs=[parecer(), parecer(qual=qual, em_parte=em_parte)]))
 
     assert (linhas == ["*PRs analisados pela IA:* 2, nenhum com relação"]) is resumo
+
+
+def test_configuracao_que_chegou_sai_com_a_hora(alerta, fontes):
+    chegou = AGORA.replace(second=0)
+    visto = parecer(qual="causa", motivo="", no_cluster=chegou.isoformat(), em_parte=True)
+
+    linhas = dos_prs(calmo(alerta, perguntas.fazer(alerta, fontes, AGORA), confianca="alta", prs=[visto]))
+
+    assert linhas[1] == f"• <{LINK}|{IAC}>, no cluster às {chegou.astimezone(slack.BRASILIA):%Hh%M}, visto em parte: *causa*"
 
 
 def test_reverter_primeiro_e_corrigir_depois(alerta, fontes):

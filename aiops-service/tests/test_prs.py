@@ -176,3 +176,79 @@ def test_merge_do_auxiliar_nao_vira_carona(fontes):
     escolhidos = abrir(fontes, *do_auxiliar, mudou(3, "2222222", "x", CODIGO), promoveu(4, "donation-service", "2222222"))
 
     assert escolhidos == ([(CODIGO, "2222222", False)], 0)
+
+
+VALUES = "apps/donation-service/values-prod.yaml"
+
+
+def arquivo_do_pr(nome):
+    return {"nome": nome, "mais": 1, "menos": 0, "diff": "+x"}
+
+
+def deploys_as(**minutos):
+    return {f"{s}-service": {"versao": "", "deploy": {"quando": QUANDO % m, "versao": ""}} for s, m in minutos.items()}
+
+
+@pytest.mark.parametrize(
+    ("arquivo", "repositorio", "deploys", "chegou"),
+    [
+        (VALUES, GITOPS, {"donation-service": 27}, 27),
+        ("charts/base/templates/deployment.yaml", GITOPS, {"ngo-service": 31, "donation-service": 29}, 29),
+        (VALUES, GITOPS, {"donation-service": 5}, None),
+        (VALUES, GITOPS, {"donation-service": None}, None),
+        (VALUES, GITOPS, {"ngo-service": 27}, None),
+        ("platform/observability/loki/values.yaml", GITOPS, {"donation-service": 27}, None),
+        (VALUES, IAC, {"donation-service": 27}, None),
+    ],
+    ids=["chegou", "chart de todos", "deploy antes do merge", "sem deploy na hora", "outro serviço", "fora dos serviços", "outro repositório"],
+)
+def test_configuracao_chega_com_o_deploy_depois_do_merge(fontes, arquivo, repositorio, deploys, chegou):
+    fontes.abrir = lambda *_: {
+        "quando": QUANDO % 10,
+        "titulo": "feat: x (PR #43)",
+        "arquivos": [arquivo_do_pr(nome) for nome in ("README.md", arquivo, "docs/x.md")],
+    }
+    deployments = {s: {"versao": "cb0ab43", "deploy": m and {"quando": QUANDO % m, "versao": "cb0ab43"}} for s, m in deploys.items()}
+
+    aberto = prs.abrir(fontes, [mudou(10, "1111111", repositorio=repositorio)], deployments, "")["abertos"][0]
+
+    assert aberto["no_cluster"] == (QUANDO % chegou if chegou else "")
+
+
+def test_pr_que_nao_abriu_fica_sem_a_hora_do_cluster(fontes):
+    def recusar(*_):
+        raise FonteFora("HTTP 403")
+
+    fontes.abrir = recusar
+
+    assert prs.abrir(fontes, [mudou(10, "1111111", repositorio=GITOPS)], deploys_as(donation=27), "")["abertos"][0]["no_cluster"] == ""
+
+
+@pytest.mark.parametrize(
+    ("outra", "chegou"),
+    [
+        (mudou(20, "2222222", "Revert x (PR #49)", GITOPS), ""),
+        (promoveu(20, "donation-service", "2222222"), ""),
+        (promoveu(20, "ngo-service", "2222222"), QUANDO % 27),
+        (mudou(20, "2222222"), QUANDO % 27),
+        (mudou(40, "2222222", "x", GITOPS), QUANDO % 27),
+    ],
+    ids=["reversão", "promoção do serviço", "promoção de outro", "outro repositório", "depois do deploy"],
+)
+def test_com_outra_mudanca_antes_do_deploy_a_hora_pode_ser_dela(fontes, outra, chegou):
+    fontes.abrir = lambda *_: {"quando": QUANDO % 10, "titulo": "x", "arquivos": [arquivo_do_pr(VALUES)]}
+    mudancas = [mudou(10, "1111111", repositorio=GITOPS), outra]
+
+    abertos = prs.abrir(fontes, mudancas, deploys_as(donation=27), "donation-service")["abertos"]
+
+    assert next(pr for pr in abertos if pr["versao"] == "1111111")["no_cluster"] == chegou
+
+
+def test_num_pr_de_varios_servicos_vale_a_hora_do_servico_do_alerta(fontes):
+    arquivos = [arquivo_do_pr(f"apps/{servico}/values-prod.yaml") for servico in ("ngo-service", "donation-service")]
+    fontes.abrir = lambda *_: {"quando": QUANDO % 10, "titulo": "x", "arquivos": arquivos}
+    mudancas = [mudou(10, "1111111", repositorio=GITOPS)]
+
+    aberto = prs.abrir(fontes, mudancas, deploys_as(ngo=12, donation=15), "donation-service")["abertos"][0]
+
+    assert aberto["no_cluster"] == QUANDO % 15

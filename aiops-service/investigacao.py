@@ -189,6 +189,7 @@ def _pareceres(diagnostico, fatos):
                 "versao": pr["versao"],
                 "nome": nome(pr),
                 "no_ar": pr["no_ar"],
+                "no_cluster": pr["no_cluster"],
                 "em_parte": pr["em_parte"],
                 "falha": pr["falha"],
                 "parecer": dado["parecer"] if valido else NAO_ANALISADO,
