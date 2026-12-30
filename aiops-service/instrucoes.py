@@ -64,7 +64,8 @@ taxa de erro e volume vêm das métricas.
 
 OS PRS
 - Mudança é o que mais causa problema aqui. O código já abriu as principais: prs.abertos traz as da última hora e, com \
-no_ar, a versão que o serviço do alerta está rodando, mesmo que seja antiga.
+no_ar, a versão que o serviço do alerta está rodando, mesmo que seja antiga. no_cluster é a hora em que uma \
+configuração do solidarytech-gitops chegou aos pods. Vazio não quer dizer que ela não chegou.
 - Leia as linhas de cada um e dê o parecer de todos, até num alarme falso. causa: as linhas explicam a falha que você \
 viu. sem_relacao: elas não tocam no que falhou. nao_sei: podem ter relação, e faltou ver algo.
 - Ser recente não basta para ser causa. sem_relacao é uma resposta boa.

@@ -88,7 +88,7 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
     nao_vi = fatos["nao_vi"] + _nao_viu(diagnostico)
     linhas = [
         f"*{tipo}: {_limpo(alerta.titulo)}* · {alerta.severidade} · desde {_desde(alerta.inicio, agora)}",
-        *(_diagnostico(diagnostico, fatos, detalhar) if diagnostico else []),
+        *(_diagnostico(diagnostico, fatos, agora, detalhar) if diagnostico else []),
         *_servicos(alerta, fatos),
         *_etapas(fatos),
         *_logs(fatos["logs"]),
@@ -103,25 +103,25 @@ def montar(alerta, fatos, agora, investigacao=None, aviso=""):
     return "\n".join(linhas)
 
 
-def _diagnostico(d, fatos, detalhar):
+def _diagnostico(d, fatos, agora, detalhar):
     if d["confianca"] in SEM_CAUSA:
         linhas = [f"*{SEM_CAUSA[d['confianca']]}* {_limpo(d['hipotese'])}"]
     else:
         linhas = [f"*Hipótese* (confiança {CONFIANCA[d['confianca']]}): {_limpo(d['hipotese'])}"]
         linhas += [f"• {_limpo(evidencia)}" for evidencia in d["evidencias"]]
     if d["reverter"] or d["recomendacao"]:
-        agora = [f"reverter o {_com_link(d['reverter'])}."] if d["reverter"] else []
+        reverter = [f"reverter o {_com_link(d['reverter'])}."] if d["reverter"] else []
         linhas.append(f"*Confirme antes:* {_limpo(d['confirmar_antes'])}")
         linhas.append("*Recomendação da IA, não é certeza:*")
-        linhas.append(f"• *Agora:* {' '.join([*agora, _limpo(d['recomendacao'])]).strip()}")
+        linhas.append(f"• *Agora:* {' '.join([*reverter, _limpo(d['recomendacao'])]).strip()}")
         if d["correcao"]:
             linhas.append(f"• *Depois, com calma:* {_limpo(d['correcao'])}")
     elif d["confirmar_antes"]:
         linhas.append(f"*O que conferir:* {_limpo(d['confirmar_antes'])}")
-    return [*linhas, *_prs(d["prs"], fatos, detalhar), "", "*Fatos*"]
+    return [*linhas, *_prs(d["prs"], fatos, agora, detalhar), "", "*Fatos*"]
 
 
-def _prs(pareceres, fatos, detalhar):
+def _prs(pareceres, fatos, agora, detalhar):
     if not pareceres:
         return []
     sobraram = fatos["prs"]["sobraram"]
@@ -129,13 +129,16 @@ def _prs(pareceres, fatos, detalhar):
         return [f"*PRs analisados pela IA:* {len(pareceres)}, nenhum com relação"]
     return [
         "*PRs analisados pela IA:*",
-        *(_parecer(pr) for pr in pareceres),
+        *(_parecer(pr, agora) for pr in pareceres),
         *([f"• e mais {sobraram} da última hora, sem análise"] if sobraram else []),
     ]
 
 
-def _parecer(pr):
-    marcas = (", no ar" if pr["no_ar"] else "") + (", visto em parte" if pr["em_parte"] else "")
+def _parecer(pr, agora):
+    marcas = ", no ar" if pr["no_ar"] else ""
+    if pr["no_cluster"]:
+        marcas = f", no cluster às {_desde(datetime.fromisoformat(pr['no_cluster']), agora)}"
+    marcas += ", visto em parte" if pr["em_parte"] else ""
     motivo = f". {_limpo(pr['motivo'])}" if pr["motivo"] else ""
     return f"• {_com_link(pr['nome'])}{marcas}: {PARECER[pr['parecer']]}{motivo}"
 
