@@ -81,6 +81,11 @@ mudam a AWS. ver_mudanca abre pela versao uma que não esteja em prs.
 - solidarytech-microservices é o código dos serviços. Ele só chega ao cluster quando o solidarytech-gitops promove a \
 versão. A versão da imagem é um commit do solidarytech-microservices. Em deployments, deploy.quando é a hora do \
 último deploy, que pode ter sido só de configuração.
+- O donation-service troca de versão em blue/green. A nova é testada numa cópia sem usuário, com -teste- no nome do \
+pod, e só depois recebe todos os pedidos. A antiga fica de pé por mais 10 min. Em deployments, versao é a que atende \
+usuário agora. nova, quando aparece, é a do Git que não atende: está em teste, foi barrada, ou atendeu e perdeu os \
+pedidos ao quebrar. Mesmo barrada, ela pode ser a causa: a migration roda antes do teste, e a cópia usa o banco e a \
+fila de verdade. Passar no teste também não inocenta.
 - solidarytech-iac é a AWS: filas, bancos e permissões. O merge só vale quando o Terraform termina. Código que chega \
 antes da permissão de que precisa falha até lá, e ainda por alguns minutos: a AWS já levou quase 5 para aplicar uma.
 - O destroy agendado só derruba o ambiente antes das 7h. O que chega depois não faz nada.

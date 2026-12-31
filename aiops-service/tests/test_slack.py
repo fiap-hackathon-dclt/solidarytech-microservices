@@ -314,7 +314,8 @@ def promoveu(minutos, servico="volunteer-service", versao="30d4642"):
 
 
 def pods(prontos=1, esperados=1, versao=None):
-    return {"prontos": prontos, "esperados": esperados, "deploy": versao and {"quando": _ha(18), "versao": versao}}
+    deploy = versao and {"quando": _ha(18), "versao": versao}
+    return {"prontos": prontos, "esperados": esperados, "versao": versao or "", "deploy": deploy}
 
 
 def rodou(minutos, resultado="success", terminou=5):
@@ -380,7 +381,20 @@ def test_promocao_so_diz_que_chegou_quando_o_cluster_confirma(alerta, fontes):
 
     assert mudancas(slack.montar(alerta, fatos, AGORA))[1:] == [
         f"• {_as(25)}, volunteer-service, versão 30d4642 promovida, no ar",
-        f"• {_as(20)}, volunteer-service, versão aaaaaaa promovida",
+        f"• {_as(20)}, volunteer-service, versão aaaaaaa promovida, não está atendendo usuário",
+    ]
+
+
+def test_so_a_ultima_promocao_avisa_que_nao_atende_usuario(alerta, fontes):
+    # A 30d4642 deu lugar à bbbbbbb, e isso é o normal. A aaaaaaa foi barrada, em qualquer ordem da lista.
+    fontes.entraram = [promoveu(10, versao="aaaaaaa"), promoveu(40), promoveu(25, versao="bbbbbbb")]
+    fatos = perguntas.fazer(alerta, fontes, AGORA)
+    fatos["deployments"] = {"volunteer-service": {**pods(versao="bbbbbbb"), "deploy": None}}
+
+    assert mudancas(slack.montar(alerta, fatos, AGORA))[1:] == [
+        f"• {_as(40)}, volunteer-service, versão 30d4642 promovida",
+        f"• {_as(25)}, volunteer-service, versão bbbbbbb promovida",
+        f"• {_as(10)}, volunteer-service, versão aaaaaaa promovida, não está atendendo usuário",
     ]
 
 

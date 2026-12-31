@@ -167,7 +167,7 @@ def test_trace_sai_so_com_os_campos_da_lista(datadog):
         ("0", 281.2, "500"),
     ]
     assert not any(proibido in str(etapas) for proibido in ("203.0.113.7", "Ashburn", "192-0-2"))
-    assert pedidos[0][1]["filter"]["query"] == "service:volunteer-service status:error"
+    assert pedidos[0][1]["filter"]["query"] == "env:prod service:volunteer-service status:error"
 
 
 def test_datadog_recebe_as_chaves_num_post(datadog):
@@ -179,7 +179,7 @@ def test_datadog_recebe_as_chaves_num_post(datadog):
     [(pedido, atributos)] = pedidos
     assert pedido.get_method() == "POST" and pedido.full_url == "http://datadog/api/v2/spans/analytics/aggregate"
     assert pedido.get_header("Dd-api-key") == "da-conta" and pedido.get_header("Dd-application-key") == "dos-traces"
-    assert atributos["filter"]["query"] == "service:ngo-service @span.kind:(server OR consumer)"
+    assert atributos["filter"]["query"] == "env:prod service:ngo-service @span.kind:(server OR consumer)"
 
 
 def test_pergunta_os_mais_lentos_e_depois_as_etapas_deles(datadog):
@@ -191,7 +191,7 @@ def test_pergunta_os_mais_lentos_e_depois_as_etapas_deles(datadog):
     folga = timedelta(minutes=30)
     assert [atributos for _, atributos in pedidos] == [
         {
-            "filter": periodo("service:ngo-service @span.kind:(server OR consumer)", DESDE, AGORA),
+            "filter": periodo("env:prod service:ngo-service @span.kind:(server OR consumer)", DESDE, AGORA),
             "compute": [maior],
             "group_by": [{"facet": "trace_id", "limit": 3, "sort": {"type": "measure", "order": "desc", **maior}}],
         },
@@ -208,7 +208,7 @@ def test_pergunta_das_etapas_so_dos_servicos_pedidos(datadog):
 
     fontes.etapas(("ngo-service", "donation-service"), DESDE, AGORA)
 
-    nossos, contar = "service:(ngo-service OR donation-service)", {"aggregation": "count"}
+    nossos, contar = "env:prod service:(ngo-service OR donation-service)", {"aggregation": "count"}
     grupos = [{"facet": "service", "limit": 10}, {"facet": "resource_name", "limit": 20}]
     assert [atributos for _, atributos in pedidos] == [
         {"filter": periodo(f"{nossos} status:error", DESDE, AGORA), "compute": [contar], "group_by": grupos},

@@ -360,3 +360,38 @@ def test_toda_ferramenta_oferecida_a_ia_existe(fontes):
 
     assert oferecidas == set(Consultas(fontes, AGORA)._permitidas)
     assert next(f for f in FERRAMENTAS if f["name"] == "ver_banco_ou_fila")["parameters"]["properties"]["recurso"]["enum"] == [*RECURSOS]
+
+
+@pytest.mark.parametrize(
+    ("estado", "troca"),
+    [
+        ({"phase": "Degraded", "message": "k6 falhou"}, "a versão do Git recebe 0% dos pedidos. Degraded: k6 falhou"),
+        ({"phase": "Paused", "canary": {"weights": {"canary": {"weight": 100}}}}, "a versão do Git recebe 100% dos pedidos. Paused"),
+        ({"phase": "Healthy", "stableRS": "novo"}, "a versão do Git recebe 100% dos pedidos. Healthy"),
+    ],
+    ids=["barrada", "virou", "terminou"],
+)
+def test_cluster_diz_quanto_vai_para_a_versao_do_git(fontes, estado, troca):
+    molde = {"template": {"spec": {"containers": [{"image": "r/donation-service:abc"}]}}}
+    estado = {"stableRS": "velho", "currentPodHash": "novo", "readyReplicas": 4, **estado}
+    fontes.objetos["deployments"] = [{"metadata": {"name": "ngo-service"}, "spec": molde, "status": {}}]
+    fontes.objetos["rollouts"] = [{"metadata": {"name": "donation-service"}, "spec": molde, "status": estado}]
+
+    _, texto, falha = fazer(fontes, "ver_cluster", tipo="deployments", nome="")
+    ngo, donation = map(json.loads, texto.splitlines())
+
+    assert falha == "" and "troca" not in ngo and ngo["imagem"] == "donation-service:abc"
+    assert donation["troca"] == troca and donation["imagem_do_git"] == "donation-service:abc"
+    # Os 4 somam as duas versões: não podem sair como os prontos do serviço.
+    assert donation["prontos_das_duas_versoes"] == 4 and not {"imagem", "prontos"} & donation.keys()
+
+
+def test_cluster_sem_os_rollouts_ainda_mostra_os_outros(fontes):
+    molde = {"template": {"spec": {"containers": [{"image": "r/ngo-service:abc"}]}}}
+    fontes.objetos["deployments"] = [{"metadata": {"name": "ngo-service"}, "spec": molde, "status": {}}]
+    fontes.fora["rollouts"] = FonteFora("HTTP 404")
+
+    _, texto, falha = fazer(fontes, "ver_cluster", tipo="deployments", nome="")
+
+    assert falha == "" and '"nome": "ngo-service"' in texto
+    assert texto.startswith("[não consegui ver os serviços em blue/green: HTTP 404]")

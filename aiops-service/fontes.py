@@ -167,7 +167,8 @@ class Fontes:
         return por_trace
 
     def _agregar(self, filtro, desde, ate, medidas, grupos):
-        pedido = {"filter": _filtro(filtro, desde, ate), "compute": medidas, "group_by": grupos}
+        # Sem o env, viriam também os pedidos do k6 na cópia de teste.
+        pedido = {"filter": _filtro(f"env:prod {filtro}", desde, ate), "compute": medidas, "group_by": grupos}
         return [grupo["attributes"] for grupo in self._spans("analytics/aggregate", "aggregate_request", pedido)]
 
     def _spans(self, caminho, tipo, atributos):
