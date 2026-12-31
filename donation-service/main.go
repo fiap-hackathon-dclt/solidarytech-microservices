@@ -37,7 +37,6 @@ type Donation struct {
 	NgoID     int       `json:"ngo_id"`
 	Amount    float64   `json:"amount"`
 	DonorName string    `json:"donor_name"`
-	Message   string    `json:"message"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -208,8 +207,8 @@ func (a *App) save(ctx context.Context, d *Donation) error {
 		}
 	}
 	return a.DB.QueryRowContext(ctx,
-		"INSERT INTO donations (ngo_id, amount, donor_name, message, status) VALUES ($1, $2, $3, $4, $5) RETURNING id, amount, created_at",
-		d.NgoID, d.Amount, d.DonorName, d.Message, d.Status,
+		"INSERT INTO donations (ngo_id, amount, donor_name, status) VALUES ($1, $2, $3, $4) RETURNING id, amount, created_at",
+		d.NgoID, d.Amount, d.DonorName, d.Status,
 	).Scan(&d.ID, &d.Amount, &d.CreatedAt)
 }
 
@@ -252,7 +251,7 @@ func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 
 		// Uma além da página: se ela vier, existe próxima.
 		rows, err := a.DB.QueryContext(ctx,
-			"SELECT id, ngo_id, amount, donor_name, message, status, created_at FROM donations WHERE id < $1 ORDER BY id DESC LIMIT $2",
+			"SELECT id, ngo_id, amount, donor_name, status, created_at FROM donations WHERE id < $1 ORDER BY id DESC LIMIT $2",
 			before, pageSize+1,
 		)
 		if err != nil {
@@ -269,7 +268,7 @@ func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 		donations := []Donation{}
 		for rows.Next() {
 			var d Donation
-			if err := rows.Scan(&d.ID, &d.NgoID, &d.Amount, &d.DonorName, &d.Message, &d.Status, &d.CreatedAt); err != nil {
+			if err := rows.Scan(&d.ID, &d.NgoID, &d.Amount, &d.DonorName, &d.Status, &d.CreatedAt); err != nil {
 				slog.ErrorContext(ctx, "Erro ao ler doação", "erro", err)
 				http.Error(w, `{"error":"Erro interno"}`, http.StatusInternalServerError)
 				return
