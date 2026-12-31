@@ -140,7 +140,7 @@ class FontesFalsas:
         self.resultado = []
         self.pedidos = []
         self.periodos = []
-        self.objetos = {"deployments": [], "pods": [], "events": []}
+        self.objetos = {"deployments": [], "rollouts": [], "pods": [], "events": []}
         self.fora = {}
         self.aws = AwsFalsa(self._responder)
 

@@ -292,3 +292,96 @@ def test_sem_a_lista_a_versao_no_ar_ainda_e_aberta(alerta, fontes):
     assert [pr["versao"] for pr in fatos["prs"]["abertos"]] == ["cb0ab43"]
     # O motivo já saiu na pergunta das mudanças: não se repete.
     assert not [falta for falta in fatos["nao_vi"] if "PR sem abrir" in falta]
+
+
+def no_rollout(versao, marca, minutos, pronto=True, **rotulos):
+    return {
+        "metadata": {
+            "name": f"donation-service-{marca}-x",
+            "labels": {"rollouts-pod-template-hash": marca, **rotulos},
+            "creationTimestamp": ha(minutos),
+        },
+        "spec": {"containers": [{"image": f"registro:5000/donation-service:{versao}234567"}]},
+        "status": {"conditions": [{"type": "Ready", "status": str(pronto)}]},
+    }
+
+
+ANTIGOS = [no_rollout("aaaaaaa", "velho", 300), no_rollout("aaaaaaa", "velho", 20, pronto=False)]
+NOVOS = [no_rollout("bbbbbbb", "novo", 12), no_rollout("bbbbbbb", "novo", 11)]
+
+
+def rollout(peso=0, estavel="velho", terminou=None):
+    item = deployment(mudou=1)
+    item["spec"]["template"]["spec"]["containers"][0]["image"] = "registro:5000/donation-service:bbbbbbb234567"
+    pesos = {"canary": {"weight": peso, "podTemplateHash": "novo"}, "stable": {"weight": 100 - peso}}
+    item["status"] |= {"stableRS": estavel, "currentPodHash": "novo", "canary": {"weights": pesos}, "readyReplicas": 3}
+    item["status"] |= {"phase": "Degraded", "message": "RolloutAborted: k6 falhou"}
+    item["status"]["conditions"].append(
+        {"type": "Completed", "status": str(terminou is not None), "lastTransitionTime": ha(terminou or 1)}
+    )
+    return item
+
+
+ENCERRANDO = no_rollout("bbbbbbb", "novo", 12)
+ENCERRANDO["metadata"]["deletionTimestamp"] = ha(0)
+NOVA = {"versao": "bbbbbbb", "troca": "Degraded: RolloutAborted: k6 falhou"}
+
+
+@pytest.mark.parametrize(
+    ("item", "pods", "esperado"),
+    [
+        # Em teste ou barrada: a do Git é a nova, e quem atende é a antiga. Um pod dela caiu, e isso não é deploy.
+        (rollout(peso=0), ANTIGOS, {"prontos": 1, "esperados": 2, "versao": "aaaaaaa", "deploy": None, "nova": NOVA}),
+        # Virou, quebrou e perdeu os pedidos: ela pode ser a culpada, e não pode sumir.
+        (rollout(peso=0), ANTIGOS + NOVOS, {"prontos": 1, "versao": "aaaaaaa", "deploy": None, "nova": NOVA}),
+        # Virou, e a antiga ainda está de pé: ela não entra na conta.
+        (rollout(peso=100), ANTIGOS + NOVOS, {"prontos": 2, "versao": "bbbbbbb", "deploy": {"quando": ha(12), "versao": "bbbbbbb"}}),
+        # A primeira subida do dia.
+        (rollout(peso=0, estavel=""), NOVOS, {"prontos": 2, "versao": "bbbbbbb"}),
+        (rollout(peso=0), [], {"prontos": 0, "esperados": 2, "versao": "", "deploy": None}),
+        # Sem nenhum pod de pé, a versão que deveria atender ainda é conhecida.
+        (rollout(estavel="novo", terminou=600), [], {"prontos": 0, "versao": "bbbbbbb", "deploy": None}),
+        # Os dois pods foram recriados horas depois da troca, e isso não é deploy.
+        (rollout(estavel="novo", terminou=600), NOVOS, {"prontos": 2, "versao": "bbbbbbb", "deploy": None}),
+        (rollout(estavel="novo", terminou=2), NOVOS, {"deploy": {"quando": ha(12), "versao": "bbbbbbb"}}),
+        (rollout(estavel="novo", terminou=600), [NOVOS[0], ENCERRANDO], {"prontos": 1}),
+    ],
+)
+def test_no_blue_green_so_conta_a_versao_que_atende(alerta, fontes, item, pods, esperado):
+    fontes.objetos |= {"deployments": [deployment("ngo-service")], "rollouts": [item], "pods": pods}
+
+    deployments = fazer(alerta, fontes)["deployments"]
+
+    assert deployments["donation-service"].items() >= esperado.items()
+    # Quando a do Git é a que atende, não há outra para mostrar.
+    assert "nova" not in deployments["donation-service"] or deployments["donation-service"]["versao"] != "bbbbbbb"
+    assert deployments["ngo-service"]["versao"] == "cb0ab43"
+
+
+def test_rollout_recem_criado_nao_pega_os_pods_dos_outros(alerta, fontes):
+    item = {k: v for k, v in rollout().items() if k != "status"}
+    do_ngo = {"metadata": {"name": "ngo-1"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+    fontes.objetos |= {"rollouts": [item], "pods": [do_ngo]}
+
+    esperado = {"prontos": 0, "esperados": 2, "versao": "bbbbbbb", "deploy": None}
+    assert fazer(alerta, fontes)["deployments"]["donation-service"] == esperado
+
+
+@pytest.mark.parametrize("caiu", ["rollouts", "pods"])
+def test_sem_os_rollouts_os_outros_servicos_continuam_visiveis(alerta, fontes, caiu):
+    outros = ("ngo-service", "volunteer-service", "analytics-service")
+    fontes.objetos |= {"deployments": [deployment(nome, prontos=0) for nome in outros], "rollouts": [rollout()]}
+    fontes.fora[caiu] = FonteFora("HTTP 404")
+
+    fatos = fazer(alerta, fontes)
+
+    assert {nome: d["prontos"] for nome, d in fatos["deployments"].items()} == dict.fromkeys(outros, 0)
+    assert "cluster, donation-service: HTTP 404" in fatos["nao_vi"]
+
+
+def test_problema_na_copia_de_teste_nao_e_problema_de_usuario(alerta, fontes):
+    caiu = pod(estado={"waiting": {"reason": "CrashLoopBackOff"}})
+    copia = {**caiu, "metadata": {"name": "donation-service-teste-1", "labels": {"ambiente": "teste"}}}
+    fontes.objetos["pods"] = [caiu, copia]
+
+    assert [p["pod"] for p in fazer(alerta, fontes)["pods"]] == ["donation-1"]
