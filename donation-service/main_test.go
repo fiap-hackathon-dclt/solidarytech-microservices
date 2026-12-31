@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	insertQuery = "INSERT INTO donations (ngo_id, amount, donor_name, message, status) VALUES ($1, $2, $3, $4, $5) RETURNING id, amount, created_at"
-	selectQuery = "SELECT id, ngo_id, amount, donor_name, message, status, created_at FROM donations WHERE id < $1 ORDER BY id DESC LIMIT $2"
+	insertQuery = "INSERT INTO donations (ngo_id, amount, donor_name, status) VALUES ($1, $2, $3, $4) RETURNING id, amount, created_at"
+	selectQuery = "SELECT id, ngo_id, amount, donor_name, status, created_at FROM donations WHERE id < $1 ORDER BY id DESC LIMIT $2"
 )
 
 var (
 	createdAt   = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	columns     = []string{"id", "ngo_id", "amount", "donor_name", "message", "status", "created_at"}
+	columns     = []string{"id", "ngo_id", "amount", "donor_name", "status", "created_at"}
 	errBancoOff = errors.New("conexão com o banco perdida")
 )
 
@@ -120,10 +120,10 @@ func TestHealthChecksStayOutOfTelemetry(t *testing.T) {
 func TestCreateDonationReturnsStoredAmount(t *testing.T) {
 	app, mock := newApp(t)
 	mock.ExpectQuery(insertQuery).
-		WithArgs(1, 10.555, "Maria", "Força, equipe!", "APPROVED").
+		WithArgs(1, 10.555, "Maria", "APPROVED").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "created_at"}).AddRow(7, 10.56, createdAt))
 
-	rec := call(app.DonationHandler, http.MethodPost, `{"ngo_id":1,"amount":10.555,"donor_name":"Maria","message":"Força, equipe!"}`)
+	rec := call(app.DonationHandler, http.MethodPost, `{"ngo_id":1,"amount":10.555,"donor_name":"Maria"}`)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, esperado 201", rec.Code)
@@ -149,7 +149,7 @@ func TestCreateDonationRejectsInvalidPayload(t *testing.T) {
 func TestCreateDonationDatabaseError(t *testing.T) {
 	app, mock := newApp(t)
 	mock.ExpectQuery(insertQuery).
-		WithArgs(1, 10.0, "Maria", "", "APPROVED").
+		WithArgs(1, 10.0, "Maria", "APPROVED").
 		WillReturnError(errBancoOff)
 
 	rec := call(app.DonationHandler, http.MethodPost, `{"ngo_id":1,"amount":10,"donor_name":"Maria"}`)
@@ -172,8 +172,8 @@ func TestListDonations(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			app, mock := newApp(t)
 			mock.ExpectQuery(selectQuery).WithArgs(tt.before, 51).WillReturnRows(sqlmock.NewRows(columns).
-				AddRow(2, 1, 50.25, "Bruno", "", "APPROVED", createdAt).
-				AddRow(1, 2, 10.56, "Ana", "Força, equipe!", "APPROVED", createdAt))
+				AddRow(2, 1, 50.25, "Bruno", "APPROVED", createdAt).
+				AddRow(1, 2, 10.56, "Ana", "APPROVED", createdAt))
 
 			rec := list(app, tt.query)
 
@@ -208,7 +208,7 @@ func TestListDonationsNextPage(t *testing.T) {
 			app, mock := newApp(t)
 			rows := sqlmock.NewRows(columns)
 			for id := tt.stored; id > 0; id-- {
-				rows.AddRow(id, 1, 10.0, "Ana", "Força, equipe!", "APPROVED", createdAt)
+				rows.AddRow(id, 1, 10.0, "Ana", "APPROVED", createdAt)
 			}
 			mock.ExpectQuery(selectQuery).WillReturnRows(rows)
 
@@ -260,12 +260,12 @@ func TestListDonationsErrors(t *testing.T) {
 		}},
 		{"linha ilegível não vira doação zerada", func(m sqlmock.Sqlmock) {
 			m.ExpectQuery(selectQuery).WillReturnRows(sqlmock.NewRows(columns).
-				AddRow(1, 1, 10.0, "Ana", "Força, equipe!", "APPROVED", "não é uma data"))
+				AddRow(1, 1, 10.0, "Ana", "APPROVED", "não é uma data"))
 		}},
 		{"conexão cai no meio da leitura", func(m sqlmock.Sqlmock) {
 			m.ExpectQuery(selectQuery).WillReturnRows(sqlmock.NewRows(columns).
-				AddRow(2, 1, 50.25, "Bruno", "", "APPROVED", createdAt).
-				AddRow(1, 2, 10.56, "Ana", "Força, equipe!", "APPROVED", createdAt).
+				AddRow(2, 1, 50.25, "Bruno", "APPROVED", createdAt).
+				AddRow(1, 2, 10.56, "Ana", "APPROVED", createdAt).
 				RowError(1, errBancoOff))
 		}},
 	}
