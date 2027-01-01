@@ -7,15 +7,7 @@ from datetime import UTC, datetime, timedelta
 from aws import RECURSOS
 from fontes import LIMITE_DE_LINHAS, MAX_ETAPAS, REPOSITORIOS, FonteFora
 from memoria import BRASILIA
-from perguntas import (
-    DEPLOYMENTS,
-    PODS,
-    ROLLOUTS,
-    SERVICOS,
-    agrupar,
-    peso_da_nova,
-    situacao,
-)
+from perguntas import SERVICOS, agrupar
 from prs import cortar, em_texto
 
 log = logging.getLogger(__name__)
@@ -197,20 +189,15 @@ class Consultas:
 
     def _cluster(self, tipo, nome):
         caminho, resumir = {
-            "deployments": (DEPLOYMENTS, _deployment),
-            "pods": (PODS, _pod),
+            "deployments": ("/apis/apps/v1/namespaces/solidarytech/deployments", _deployment),
+            "pods": ("/api/v1/namespaces/solidarytech/pods", _pod),
             "eventos": ("/api/v1/namespaces/solidarytech/events", _evento),
         }[tipo]
-        achados, falta = [resumir(item) for item in self._fontes.cluster(caminho)], []
-        if tipo == "deployments":
-            try:
-                achados += [_rollout(item) for item in self._fontes.cluster(ROLLOUTS)]
-            except FonteFora as erro:
-                falta = [f"[não consegui ver os serviços em blue/green: {erro}]"]
+        achados = [resumir(item) for item in self._fontes.cluster(caminho)]
         achados = [a for a in achados if a["nome"].startswith(nome)]
         if tipo == "eventos":
             achados.sort(key=lambda evento: evento["quando"], reverse=True)
-        return "\n".join(falta + [json.dumps(a, ensure_ascii=False) for a in achados]) or "Nada encontrado."
+        return "\n".join(json.dumps(a, ensure_ascii=False) for a in achados) or "Nada encontrado."
 
     def _mudanca(self, repositorio, versao, arquivo):
         if repositorio not in REPOSITORIOS:
@@ -299,29 +286,17 @@ def _hora(momento):
 # Só os campos listados saem: o objeto inteiro traria as variáveis de ambiente.
 def _deployment(item):
     container = item["spec"]["template"]["spec"]["containers"][0]
-    estado = item.get("status", {})
     return {
         "nome": item["metadata"]["name"],
         "criado": item["metadata"].get("creationTimestamp"),
         "imagem": container["image"].rpartition("/")[2],
         "esperados": item["spec"].get("replicas"),
-        "prontos": estado.get("readyReplicas", 0),
+        "prontos": item["status"].get("readyReplicas", 0),
         "recursos": container.get("resources", {}),
         "condicoes": [
             f"{c['type']}={c['status']} {c.get('reason', '')} desde {c.get('lastUpdateTime', '?')}"
-            for c in estado.get("conditions", [])
+            for c in item["status"].get("conditions", [])
         ],
-    }
-
-
-def _rollout(item):
-    """Durante a troca há duas versões de pé: a imagem é a do Git, e os prontos somam as duas."""
-    achado, estado = _deployment(item), item.get("status", {})
-    return {
-        "troca": f"a versão do Git recebe {peso_da_nova(estado)}% dos pedidos. {situacao(estado)}",
-        "imagem_do_git": achado.pop("imagem"),
-        "prontos_das_duas_versoes": achado.pop("prontos"),
-        **achado,
     }
 
 
