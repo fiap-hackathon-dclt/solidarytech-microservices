@@ -21,11 +21,6 @@ TRAFEGO = f"60 * sum by (exported_job) (rate({METRICA}_count{{{DOS_SERVICOS}}}[5
 ERROS = f'60 * sum by (exported_job) (rate({METRICA}_count{{{DOS_SERVICOS}, http_response_status_code=~"5.."}}[5m]))'
 P95 = f"histogram_quantile(0.95, sum by (exported_job, le) (rate({METRICA}_bucket{{{DOS_SERVICOS}}}[5m])))"
 
-DEPLOYMENTS = "/apis/apps/v1/namespaces/solidarytech/deployments"
-ROLLOUTS = "/apis/argoproj.io/v1alpha1/namespaces/solidarytech/rollouts"
-PODS = "/api/v1/namespaces/solidarytech/pods"
-MARCA_DA_VERSAO = "rollouts-pod-template-hash"
-
 MAX_POR_GRUPO = 3
 # De uma pessoa, a IA pode abrir quase todas: a que importa pode ser a primeira.
 MAX_DE_PESSOA = 20
@@ -41,7 +36,7 @@ def fazer(alerta, fontes, agora):
         "etapas_agora": ("Datadog", lambda: fontes.etapas(SERVICOS, agora - CINCO_MIN, agora)),
         "etapas_antes": ("Datadog, 1 h antes do alerta", lambda: fontes.etapas(SERVICOS, antes - CINCO_MIN, antes)),
         "logs": ("Loki", lambda: _logs(fontes, desde, agora)),
-        "deployments": ("cluster, deployments", lambda: _deployments(fontes, fatos, antes)),
+        "deployments": ("cluster, deployments", lambda: _deployments(fontes, antes)),
         "pods": ("cluster, pods", lambda: _pods(fontes, desde)),
         "eventos": ("cluster, eventos", lambda: _eventos(fontes, desde)),
         "mudancas": ("GitHub, mudanças", lambda: _mudancas(fontes, fatos, alerta.inicio)),
@@ -125,79 +120,21 @@ def agrupar(linhas, quantos):
     return sorted(grupos.values(), key=lambda g: -g["vezes"])[:quantos]
 
 
-def _deployments(fontes, fatos, desde):
+def _deployments(fontes, desde):
     resposta = {}
-    for item in fontes.cluster(DEPLOYMENTS):
+    for item in fontes.cluster("/apis/apps/v1/namespaces/solidarytech/deployments"):
         condicoes = {c["type"]: c for c in item["status"].get("conditions", [])}
         # Muda a cada versão, inclusive num rollback, e não muda quando um pod reinicia.
         mudou = condicoes.get("Progressing", {}).get("lastUpdateTime")
         recente = mudou is not None and _hora(mudou) >= desde
-        versao = _versao(item["spec"]["template"])
+        versao = item["spec"]["template"]["spec"]["containers"][0]["image"].rpartition(":")[2][:7]
         resposta[item["metadata"]["name"]] = {
             "prontos": item["status"].get("readyReplicas", 0),
             "esperados": item["spec"]["replicas"],
             "versao": versao,
             "deploy": {"quando": mudou, "versao": versao} if recente else None,
         }
-    try:
-        rollouts = fontes.cluster(ROLLOUTS)
-        pods = fontes.cluster(PODS) if rollouts else []
-    except FonteFora as erro:
-        # Os que têm Deployment ainda podem ser vistos.
-        faltam = [servico for servico in SERVICOS if servico not in resposta]
-        fatos["nao_vi"].append(f"cluster, {', '.join(faltam) or 'rollouts'}: {erro}")
-        return resposta
-    return resposta | {item["metadata"]["name"]: _rollout(item, pods, desde) for item in rollouts}
-
-
-def _rollout(item, pods, desde):
-    """No blue/green há duas versões de pé, e só conta a que recebe usuário. A do Git pode estar em teste, ou barrada."""
-    estado = item.get("status", {})
-    do_git, atende = _versao(item["spec"]["template"]), peso_da_nova(estado) > 0
-    no_ar = estado.get("currentPodHash" if atende else "stableRS")
-    atendem = [
-        pod
-        for pod in pods
-        if no_ar and _rotulos(pod).get(MARCA_DA_VERSAO) == no_ar and "deletionTimestamp" not in pod["metadata"]
-    ]
-    versao = _versao(atendem[0]) if atendem else do_git if atende else ""
-    # Aqui a condição Progressing também muda quando um pod cai: a hora do deploy é a de nascimento dos pods.
-    horas = [pod["metadata"]["creationTimestamp"] for pod in atendem]
-    # Pod recriado nasce depois de a troca terminar: aí vale a hora em que ela terminou.
-    horas += [c["lastTransitionTime"] for c in estado.get("conditions", []) if c["type"] == "Completed" and c["status"] == "True"]
-    chegou = min(horas, default=None)
-    recente = chegou is not None and _hora(chegou) >= desde
-    return {
-        "prontos": sum(map(_pronto, atendem)),
-        "esperados": item["spec"]["replicas"],
-        "versao": versao,
-        "deploy": {"quando": chegou, "versao": versao} if recente else None,
-        **({} if atende else {"nova": {"versao": do_git, "troca": situacao(estado)}}),
-    }
-
-
-def peso_da_nova(estado):
-    """Quantos % dos pedidos vão para a versão do Git."""
-    # Na primeira subida do dia ainda não existe a estável, e fora de uma troca as duas são a mesma.
-    if estado.get("stableRS") in (None, "", estado.get("currentPodHash")):
-        return 100
-    return estado.get("canary", {}).get("weights", {}).get("canary", {}).get("weight", 0)
-
-
-def situacao(estado):
-    return ": ".join(parte for parte in (estado.get("phase"), estado.get("message")) if parte)
-
-
-def _versao(molde):
-    return molde["spec"]["containers"][0]["image"].rpartition(":")[2][:7]
-
-
-def _rotulos(pod):
-    return pod["metadata"].get("labels", {})
-
-
-def _pronto(pod):
-    return any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", []))
+    return resposta
 
 
 def _mudancas(fontes, fatos, inicio):
@@ -213,10 +150,7 @@ def _prs(fontes, fatos, servico, desde):
 
 def _pods(fontes, desde):
     problemas = []
-    for pod in fontes.cluster(PODS):
-        # A cópia que o k6 testa antes da troca não atende usuário.
-        if _rotulos(pod).get("ambiente") == "teste":
-            continue
+    for pod in fontes.cluster("/api/v1/namespaces/solidarytech/pods"):
         for container in pod["status"].get("containerStatuses", []):
             parado = container["state"].get("waiting")
             if parado:

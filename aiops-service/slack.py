@@ -378,7 +378,6 @@ def _chegaram(fatos, agora):
     titulos = {m["versao"]: m["titulo"] for m in mudancas if m["repositorio"] == "solidarytech-microservices"}
     no_ar = {nome: d["deploy"] for nome, d in deployments.items() if d["deploy"]}
     linhas, promovidas = [], set()
-    ultima = dict(p.groups() for m in sorted(mudancas, key=lambda m: m["quando"]) if (p := PROMOCAO.match(m["titulo"])))
     for m in mudancas:
         if promocao := PROMOCAO.match(m["titulo"]):
             servico, versao = promocao.groups()
@@ -389,10 +388,7 @@ def _chegaram(fatos, agora):
                 # A promoção só muda o gitops: quem diz que a versão está no ar é o cluster.
                 esta_no_ar = no_ar.get(servico, {}).get("versao") == versao
                 chegou = _chegou(hora_do_deploy(servico, m["quando"], deployments, mudancas), agora) if esta_no_ar else ""
-                atende = deployments.get(servico, {}).get("versao")
-                # Só na última: uma versão antiga já deu lugar a outra, e isso é o normal.
-                parada = ", não está atendendo usuário" if versao == ultima[servico] and atende not in (None, "", versao) else ""
-                linhas.append((m["quando"], f"{servico}, versão {versao} promovida{chegou}{parada}{titulo}"))
+                linhas.append((m["quando"], f"{servico}, versão {versao} promovida{chegou}{titulo}"))
         elif m["repositorio"] != "solidarytech-microservices":
             linhas.append((m["quando"], f"{m['repositorio']}: {_limpo(m['titulo'])}"))
     linhas += [(t["comecou"], f"Terraform, {_limpo(t['nome'])}: {_fim(t, agora)}") for t in fatos["terraform"] or []]
