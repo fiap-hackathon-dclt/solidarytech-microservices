@@ -49,7 +49,7 @@ func (s *DynamoStore) Record(ctx context.Context, ev DonationEvent, day, cause s
 			{Put: &dtypes.Put{
 				TableName: aws.String(s.table),
 				Item: map[string]dtypes.AttributeValue{
-					"PK":        str(fmt.Sprintf("DOACAO#%d", ev.ID)),
+					"PK":        str(markerKey(ev)),
 					"SK":        str("MARCADOR"),
 					"expira_em": num(strconv.FormatInt(expiresAt, 10)),
 				},
@@ -158,4 +158,9 @@ func attrN(v dtypes.AttributeValue) string {
 func asFloat(n json.Number) float64 {
 	f, _ := n.Float64()
 	return f
+}
+
+// O número recomeça do 1 quando o banco nasce de novo; a data de criação separa as duas doações (ADR 0125).
+func markerKey(ev DonationEvent) string {
+	return fmt.Sprintf("DOACAO#%d#%s", ev.ID, ev.CreatedAt.UTC().Format(time.RFC3339Nano))
 }
